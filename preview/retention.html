@@ -531,4 +531,33 @@ if(audioDock){audioDock.lastChild.textContent='Voice';audioDock.setAttribute('ar
 buttons.Hook.lastChild.textContent='Lab';buttons.Hook.setAttribute('aria-label','Retention Lab');
 autoButton.hidden=true;buttons.Analyze.hidden=true;
 document.querySelector('.logo').title='MOE Studio V0.27';
+
+/* V0.28 interaction pass: stable canvas, contextual bottom toolbar, native scroll */
+buildMark.textContent='0.28';
+const glideCSS=document.createElement('style');glideCSS.textContent=`
+@media(max-width:900px){
+body.app-shell:not(.clean-preview) .viewer .stage-wrap{width:min(52vw,calc(max(0px,100cqh - 62px)*.5625))!important;max-width:52vw!important}
+body.app-shell>.timeline,body.app-shell.moe-sheet-open>.timeline{display:block!important;flex:0 0 200px!important}
+body.app-shell>#mobilePanelHost:not([hidden]){position:absolute!important;bottom:calc(52px + env(safe-area-inset-bottom));left:0;right:0;z-index:40;height:min(28dvh,240px)!important;max-height:240px;background:#202022;box-shadow:0 -8px 24px #0006;border-radius:12px 12px 0 0}
+body.app-shell .viewer .stage-wrap .caption{max-width:90%}
+body.app-shell>.mobile-dock{z-index:45}
+body.app-shell>.mobile-dock.context-tools{display:flex!important;overflow-x:auto;justify-content:flex-start;scrollbar-width:none}
+body.app-shell>.mobile-dock.context-tools button{flex:0 0 auto!important;width:auto!important;min-width:64px!important;padding:5px 9px!important}
+}
+.time-scroll{scroll-behavior:auto!important;overflow-anchor:none; -webkit-overflow-scrolling:touch}
+`;document.head.append(glideCSS);
+let cachedPad=-1;
+placeScroll=function(){if(manualScrub)return;const pad=timeScroll.clientWidth/2;if(pad!==cachedPad){cachedPad=pad;timeScroll.style.setProperty('--seek-pad',pad+'px');timeScroll.style.paddingInline='0'}const desired=timeX(t);if(Math.abs(timeScroll.scrollLeft-desired)>.5){scrollTarget=desired;timeScroll.scrollLeft=desired;scrollTarget=timeScroll.scrollLeft}};
+const oldSeek=seekAt;let lastMotionSeek=0;
+seekAt=function(sec){t=Math.max(0,Math.min(total(),sec));const i=locate(t);if(i!==selected){selected=i;render()}const now=performance.now();if(!manualScrub||now-lastMotionSeek>80){syncMotionFrame(!manualScrub);lastMotionSeek=now}if(!manualScrub)syncAudio(true);updateClock()};
+const oldFinish=finishManualScrub;finishManualScrub=function(){oldFinish();clearTimeout(scrubEnd);scrubEnd=setTimeout(()=>{manualScrub=false;syncMotionFrame(true);syncAudio(true)},180)};
+if(sheetMedia.matches){
+const mainTools=[...dock.children];const context=document.createElement('div');context.style.display='contents';dock.append(context);
+function restoreTools(){context.replaceChildren();dock.classList.remove('context-tools');for(const b of mainTools)b.style.removeProperty('display')}
+function contextTools(items){restoreTools();for(const b of mainTools)b.style.setProperty('display','none','important');dock.classList.add('context-tools');for(const [label,fn] of [['‹ Back',()=>{closeSheet();restoreTools()}],...items]){const b=document.createElement('button');b.textContent=label;b.onclick=fn;context.append(b)}}
+const oldClose28=closeSheet;closeSheet=function(){oldClose28();restoreTools()};
+buttons.Hook.onclick=()=>{closeSheet();contextTools([['Hook',()=>{openSheet(hookPanel);labTabs.children[0].click()}],['Captions',()=>{openSheet(hookPanel);labTabs.children[1].click()}],['Sync',()=>openSheet(autoPanel)],['Analyze',()=>openSheet(retention)]])};
+buttons.Text.onclick=()=>{closeSheet();contextTools([['Edit text',()=>openSheet(sheetEntries[1][0])],['Captions',()=>{openSheet(hookPanel);labTabs.children[1].click()}],['Sync',()=>openSheet(autoPanel)]])};
+}
+document.querySelector('.logo').title='MOE Studio V0.28 interaction pass';
 </script></body></html>
