@@ -402,4 +402,16 @@ if(sheetMedia.matches){
  `;document.head.append(fitCSS);
 }
 document.querySelector('.logo').title='MOE Studio V0.19.1 panel recovery';
+
+/* V0.20 import-first motion workspace */
+const motionPanel=document.createElement('section');
+motionPanel.innerHTML='<div style="display:flex;gap:6px"><button type="button" id="cinMode">Cinematic</button><button type="button" id="motionMode">Motion Picture</button></div><div id="motionBody" hidden><p>Import an externally generated clip, then select it in Media Library to replace the current scene.</p><button id="motionImport">Import video</button><label>Character and motion notes<textarea id="motionNotes" placeholder="Identity, movement, expression, camera"></textarea></label><label>Estimated seconds<input id="motionSeconds" type="number" min="5" max="10" step="5" value="5"></label><label>Engine<select id="motionRate"><option value=".07">Kling 2.5 Turbo</option><option value=".112">Kling 3 Pro</option><option value=".235">Kling 4 1080p</option></select></label><p id="motionQuote" role="status"></p><button disabled>Generate — backend required</button><p>API spending disabled. Imported clips incur no MOE API charge.</p></div>';
+$('media').before(motionPanel);
+function chooseMotion(on){$('motionBody').hidden=!on;$('cinMode').setAttribute('aria-pressed',String(!on));$('motionMode').setAttribute('aria-pressed',String(on))}
+$('cinMode').onclick=()=>chooseMotion(false);$('motionMode').onclick=()=>chooseMotion(true);chooseMotion(false);
+$('motionImport').onclick=()=>{$('media').click()};
+function quoteMotion(){const seconds=Number($('motionSeconds').value);$('motionQuote').textContent=[5,10].includes(seconds)?'Indicative estimate: $'+(seconds*Number($('motionRate').value)).toFixed(2):'Choose 5 or 10 seconds'}
+$('motionSeconds').oninput=quoteMotion;$('motionRate').onchange=quoteMotion;quoteMotion();
+const motionStyle=document.createElement('style');motionStyle.textContent='#motionBody{display:grid;gap:9px;padding:8px 0}#motionBody[hidden]{display:none!important}#motionBody label{display:grid;gap:4px}#cinMode[aria-pressed=true],#motionMode[aria-pressed=true]{color:#d9c28c;border-color:#cdb477}';document.head.append(motionStyle);
+document.querySelector('.logo').title='MOE Studio V0.20 motion import preview';
 </script></body></html>
