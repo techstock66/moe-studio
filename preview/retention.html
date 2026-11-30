@@ -523,4 +523,12 @@ $('vsSpeak').onclick=()=>{if(!vsSpeech||!window.SpeechSynthesisUtterance){$('vsS
 function vsHalt(){++vsRun;vsActive=null;vsSpeech?.cancel();$('vsSpeak').disabled=false;$('vsStatus').textContent='Preview stopped.'}
 $('vsStop').onclick=vsHalt;vs.addEventListener('close',vsHalt);
 document.querySelector('.logo').title='MOE Studio V0.26 compact workspace';
+
+// V0.27 visible build marker and compact navigation
+const buildMark=document.createElement('small');buildMark.textContent='0.27';buildMark.style.cssText='font-size:9px;color:#a99b7b;letter-spacing:0;margin-left:5px';document.querySelector('.logo').append(buildMark);
+const compact=document.createElement('style');compact.textContent='@media(max-width:900px){body.app-shell:not(.clean-preview):not(.moe-sheet-open) .viewer .stage-wrap{width:min(42vw,calc(max(0px,100cqh - 64px)*.5625))!important;max-width:42vw!important}body.app-shell>.mobile-dock{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px!important}body.app-shell>.mobile-dock button{width:100%;min-height:44px!important}body.app-shell>.mobile-dock button[hidden]{display:none!important}}';document.head.append(compact);
+if(audioDock){audioDock.lastChild.textContent='Voice';audioDock.setAttribute('aria-label','Voice Studio')}
+buttons.Hook.lastChild.textContent='Lab';buttons.Hook.setAttribute('aria-label','Retention Lab');
+autoButton.hidden=true;buttons.Analyze.hidden=true;
+document.querySelector('.logo').title='MOE Studio V0.27';
 </script></body></html>
