@@ -319,4 +319,27 @@ const syncCSS=document.createElement('style');syncCSS.textContent=`
 .sync-layout #autoList input{font-size:16px;padding:6px}
 `;document.head.append(syncCSS);
 document.querySelector('.logo').title='MOE Studio V0.17 AutoSync refinement';
+
+/* V0.18 mobile visual polish */
+const polish=document.createElement('style');polish.textContent=`
+@media(max-width:900px){
+#mobilePanelHost{flex:0 0 min(49dvh,420px);background:#1b1b1e}
+body.app-shell .moe-sheet{box-sizing:border-box;background:#1b1b1e!important;padding:0 12px 18px!important;scroll-padding-top:54px}
+.moe-sheet-head{background:#1b1b1e!important;padding:4px 0!important;margin-bottom:8px!important;font-size:14px!important;font-weight:600!important;min-height:44px}
+.moe-sheet-head button{font-weight:600!important}
+.moe-sheet .field{margin-bottom:9px!important}
+.moe-sheet label,.moe-sheet .muted{font-weight:400!important;line-height:1.4}
+.moe-sheet button:not(.sheet-done){font-weight:500!important;min-height:44px!important;padding:8px 10px!important;border-radius:8px!important}
+.moe-sheet textarea,.moe-sheet input:not([type=range]):not([type=file]),.moe-sheet select{font-weight:400!important;padding:8px!important}
+.sync-layout{gap:8px;padding:4px 0}
+.sync-layout textarea{min-height:60px;height:64px}
+.sync-layout #autoWave{height:32px!important}
+body.moe-sheet-open:not(.clean-preview) .stage-wrap{width:auto!important;height:calc(100% - 44px)!important;max-width:76vw!important;aspect-ratio:9/16!important;flex:none!important}
+body.moe-sheet-open:not(.clean-preview) .viewer{gap:2px!important}
+#mixDone{display:none!important}
+#mixTitle{font-size:13px;font-weight:500;color:#b9bbc4}
+.mobile-dock button{font-weight:500!important}
+}
+`;document.head.append(polish);
+document.querySelector('.logo').title='MOE Studio V0.18 mobile visual polish';
 </script></body></html>
