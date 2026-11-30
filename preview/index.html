@@ -225,13 +225,13 @@ let activeSheet=null;
 const sheetEntries=[ [document.querySelector('aside.left'),'Media'],[document.querySelector('aside.right'),'Text & scene'],[timelineTools,'Edit'],[autoPanel,'AutoSync'],[hookPanel,'Hook Lab'],[retention,'Analyze'],[mixer,'Audio'] ];
 function closeSheet(){if(!activeSheet)return;const el=activeSheet;activeSheet=null;el.hidden=true;if(el.tagName==='DETAILS')el.open=false;document.querySelector('.layout').classList.remove('panel-left','panel-right');document.body.classList.remove('moe-sheet-open');}
 function openSheet(el){if(!sheetMedia.matches)return;if(activeSheet===el){closeSheet();return}closeSheet();activeSheet=el;el.hidden=false;if(el.tagName==='DETAILS')el.open=true;document.body.classList.add('moe-sheet-open');el.scrollTop=0;}
-for(const [el,title] of sheetEntries){if(!el)continue;el.classList.add('moe-sheet');const head=document.createElement('div');head.className='moe-sheet-head';head.style.display=sheetMedia.matches?'':'none';const label=document.createElement('span');label.textContent=title;const done=document.createElement('button');done.type='button';done.className='sheet-done';done.textContent='Done ✓';done.onclick=closeSheet;head.append(label,done);if(el.tagName==='DETAILS')el.querySelector('summary').after(head);else el.prepend(head);if(sheetMedia.matches)el.hidden=true;}
+for(const [el,title] of sheetEntries){if(!el)continue;el.classList.add('moe-sheet');const head=document.createElement('div');head.className='moe-sheet-head';head.style.display=sheetMedia.matches?'':'none';const label=document.createElement('span');label.textContent=title;const done=document.createElement('button');done.type='button';done.className='sheet-done';done.textContent='Done ✓';done.onclick=()=>closeSheet();head.append(label,done);if(el.tagName==='DETAILS')el.querySelector('summary').after(head);else el.prepend(head);if(sheetMedia.matches)el.hidden=true;}
 if(sheetMedia.matches){
 for(const [key,el] of [['Media',sheetEntries[0][0]],['Text',sheetEntries[1][0]],['Edit',timelineTools],['Hook',hookPanel],['Analyze',retention]])buttons[key].onclick=()=>openSheet(el);
 autoButton.onclick=()=>openSheet(autoPanel);autoButton.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-4-4M20 16H5l4 4"/></svg>Sync';
 for(const [key,el] of [['left',sheetEntries[0][0]],['right',sheetEntries[1][0]]])document.querySelector('[data-panel="'+key+'"]').addEventListener('click',e=>{e.stopImmediatePropagation();openSheet(el)},true);
 const sheetMixer=showMixer;showMixer=function(key){if(activeSheet!==mixer){openSheet(mixer);sheetMixer(key)}else sheetMixer(key)};
-$('mixDone').addEventListener('click',closeSheet);$('mixRemove').addEventListener('click',closeSheet);proSync.onclick=()=>openSheet(autoPanel);
+$('mixDone').addEventListener('click',()=>closeSheet());$('mixRemove').addEventListener('click',()=>closeSheet());proSync.onclick=()=>openSheet(autoPanel);
 buttons.Audio.onclick=()=>showMixer('narration');
 const watchSheet=new MutationObserver(()=>{if(activeSheet&&((activeSheet.tagName==='DETAILS'&&!activeSheet.open)||activeSheet.hidden))closeSheet()});for(const [el] of sheetEntries)watchSheet.observe(el,{attributes:true,attributeFilter:['open','hidden']});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
@@ -367,4 +367,39 @@ if(sheetMedia.matches){
  `;document.head.append(mixDesignCSS);
 }
 document.querySelector('.logo').title='MOE Studio V0.19 audio control refinement';
+
+/* V0.19.1 unified panel state and viewport recovery */
+if(sheetMedia.matches){
+ const panelHost=$('mobilePanelHost');
+ const panelNames=['Media','Text','Edit','Sync','Hook','Analyze','Audio'];
+ function reconcilePanels(){
+  if(activeSheet&&(activeSheet.hidden||(activeSheet.tagName==='DETAILS'&&!activeSheet.open)))activeSheet=null;
+  for(const [i,[el]] of sheetEntries.entries()){
+   const selected=el===activeSheet;
+   if(el.hidden===selected)el.hidden=!selected;
+   const b=panelNames[i]==='Sync'?autoButton:buttons[panelNames[i]];
+   b.setAttribute('aria-pressed',String(selected));
+  }
+  panelHost.hidden=!activeSheet;
+  document.body.classList.toggle('moe-sheet-open',!!activeSheet);
+ }
+ const priorClose=closeSheet,priorOpen=openSheet;
+ closeSheet=function(){priorClose();reconcilePanels();requestAnimationFrame(()=>{alignRail();placeScroll()})};
+ openSheet=function(el){priorOpen(el);reconcilePanels()};
+ for(const [el] of sheetEntries)el.querySelector('.sheet-done').onclick=()=>closeSheet();
+ const panelGuard=new MutationObserver(reconcilePanels);
+ for(const [el] of sheetEntries)panelGuard.observe(el,{attributes:true,attributeFilter:['hidden','open']});
+ reconcilePanels();
+ const fitCSS=document.createElement('style');fitCSS.textContent=`
+ @media(max-width:900px){
+ #mobilePanelHost[hidden]{display:none!important;flex:0 0 0!important}
+ body.app-shell:not(.moe-sheet-open)>.timeline{display:block!important}
+ body.app-shell .stage-wrap,body.app-shell.moe-sheet-open:not(.clean-preview) .stage-wrap{box-sizing:border-box;height:auto!important;width:auto!important;max-width:76vw!important;max-height:calc(100% - 48px)!important;aspect-ratio:9/16!important;flex:0 0 auto!important}
+ body.app-shell .viewer{container-type:size}
+ body.app-shell .stage-wrap,body.app-shell.moe-sheet-open:not(.clean-preview) .stage-wrap{width:min(76vw,calc(max(0px,100cqh - 48px)*.5625))!important}
+ #mobilePanelHost:not([hidden]){flex-basis:min(43dvh,360px)!important}
+ }
+ `;document.head.append(fitCSS);
+}
+document.querySelector('.logo').title='MOE Studio V0.19.1 panel recovery';
 </script></body></html>
