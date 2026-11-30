@@ -488,4 +488,39 @@ $('vsImport').onclick=()=>{vs.close();$('narrationFile').click()};$('vsMix').onc
 function openVS(){if(playing)$('play').click();vsLoad();if(!vs.open)vs.showModal()}
 if(audioDock)audioDock.onclick=openVS;
 document.querySelector('.logo').title='MOE Studio V0.25 Voice audition';
+
+/* V0.26 approved compact visual proportions and speech lifecycle */
+const refineCSS=document.createElement('style');refineCSS.textContent=`
+@media(max-width:900px){
+body.app-shell>.top{flex-basis:48px!important;height:48px!important;gap:6px!important;padding:4px 10px!important;background:#111!important;border-color:#292929!important}
+body.app-shell>.top .logo{font-size:15px!important;letter-spacing:.025em!important}
+body.app-shell>.top button,body.app-shell>.top summary{min-height:36px!important;padding:6px 9px!important;font-size:12px!important;border-radius:8px!important}
+body.app-shell:not(.clean-preview) .viewer{background:#090909!important;margin:8px 10px 4px!important;border-radius:12px!important;padding:10px!important;gap:8px!important}
+body.app-shell:not(.clean-preview):not(.moe-sheet-open) .stage-wrap{width:min(49vw,calc(max(0px,100cqh - 62px)*.5625))!important;max-height:calc(100% - 52px)!important;border:0!important;box-shadow:none!important}
+body.app-shell>.timeline{padding:8px 10px!important;background:#141414!important;border-color:#292929!important}
+body.app-shell .seek-shell .unified-lane{height:24px!important;margin:3px 0!important}
+body.app-shell .seek-shell .clip{height:36px!important;min-height:36px!important;padding:4px 6px!important;border-radius:4px!important}
+body.app-shell .seek-shell .clip small{margin-top:2px!important;font-size:10px!important}
+body.app-shell .seek-shell .clip strong{font-size:11px!important}
+body.app-shell>.mobile-dock button{font-size:10px!important;min-width:0!important;padding:5px 2px!important}
+body.app-shell>.mobile-dock svg{width:21px!important;height:21px!important}
+}
+#moeVoiceStudio{color-scheme:dark;border-radius:18px 18px 0 0!important;padding:14px 16px calc(12px + env(safe-area-inset-bottom))!important;max-height:78dvh!important}
+#moeVoiceStudio textarea,#moeVoiceStudio select{background:#202020!important;color:#eee!important;border:1px solid #38342d!important;border-radius:9px!important;padding:10px!important;appearance:none}
+#moeVoiceStudio textarea{min-height:105px;resize:vertical}
+#moeVoiceStudio header strong{font-size:15px;letter-spacing:.03em}
+#moeVoiceStudio label{font-size:12px;color:#bdb9b0;margin:8px 0!important}
+#moeVoiceStudio button{font-size:13px!important;border-radius:9px!important}
+#moeVoiceStudio #vsStatus{font-size:12px;color:#aaa;line-height:1.45;margin:8px 0}
+#vsSettings,#vsStop{width:44px;flex:none;padding:6px!important}
+#vsSpeak{flex:1}
+#vsImport{width:100%}
+#vsMix,#vsMusic{width:calc(50% - 3px)}
+`;document.head.append(refineCSS);
+$('vsSettings').textContent='⚙';$('vsStop').textContent='■';$('vsStop').setAttribute('aria-label','Stop preview');$('vsScript').rows=4;
+let vsActive=null,vsRun=0;
+$('vsSpeak').onclick=()=>{if(!vsSpeech||!window.SpeechSynthesisUtterance){$('vsStatus').textContent='Device speech unavailable';return}const script=$('vsScript').value.trim();if(!script){$('vsStatus').textContent='Enter narration first';return}if(vsActive){$('vsStatus').textContent='Preview already playing. Stop before restarting.';return}const run=++vsRun;const u=new SpeechSynthesisUtterance(script);vsActive=u;const v=vsVoices.find(x=>x.voiceURI===$('vsVoice').value);if(v){u.voice=v;u.lang=v.lang}u.rate=Number($('vsSpeed').value);u.pitch=Number($('vsPitch').value);u.volume=1;const done=(msg)=>{if(run!==vsRun)return;vsActive=null;$('vsSpeak').disabled=false;$('vsStatus').textContent=msg};u.onstart=()=>{if(run===vsRun)$('vsStatus').textContent='Playing device preview…'};u.onend=()=>done('Preview finished. No audio file generated.');u.onerror=e=>done('Preview stopped: '+e.error);$('vsSpeak').disabled=true;$('vsStatus').textContent='Starting preview…';try{vsSpeech.speak(u)}catch(e){done(e.message)}};
+function vsHalt(){++vsRun;vsActive=null;vsSpeech?.cancel();$('vsSpeak').disabled=false;$('vsStatus').textContent='Preview stopped.'}
+$('vsStop').onclick=vsHalt;vs.addEventListener('close',vsHalt);
+document.querySelector('.logo').title='MOE Studio V0.26 compact workspace';
 </script></body></html>
