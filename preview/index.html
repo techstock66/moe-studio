@@ -342,4 +342,29 @@ body.moe-sheet-open:not(.clean-preview) .viewer{gap:2px!important}
 }
 `;document.head.append(polish);
 document.querySelector('.logo').title='MOE Studio V0.18 mobile visual polish';
+
+/* V0.19 compact audio controls */
+if(sheetMedia.matches){
+ const paths={mute:'<path d="M3 9v6h4l5 4V5L7 9H3zM16 9l5 6m0-6-5 6"/>',unmute:'<path d="M3 9v6h4l5 4V5L7 9H3zM16 8q5 4 0 8m3-11q8 7 0 14"/>',replace:'<path d="M20 7v5h-5M4 17v-5h5M5 8a8 8 0 0 1 15 4M19 16a8 8 0 0 1-15-4"/>',remove:'<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',sync:'<path d="M3 7h17l-4-4m4 14H3l4 4M20 7l-4 4M3 17l4-4"/>',voice:'<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/>',tape:'<rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="8" cy="11" r="2"/><circle cx="16" cy="11" r="2"/><path d="M8 13h8M6 19l2-4h8l2 4"/>'};
+ function iconize(b,key,label){b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+paths[key]+'</svg><span></span>';b.lastChild.textContent=label;b.setAttribute('aria-label',label)}
+ const group=document.createElement('div');group.className='mix-tools';
+ const mute=$('mixMute'),replace=$('mixReplace'),remove=$('mixRemove');
+ const sync=[...mixer.querySelectorAll('button')].find(b=>b.textContent.trim()==='Sync');
+ mute.before(group);group.append(mute,replace,remove);if(sync)group.append(sync);
+ iconize(replace,'replace','Replace');iconize(remove,'remove','Remove');if(sync)iconize(sync,'sync','Sync');
+ const choices=mixer.querySelector('.moe-sheet-head').nextElementSibling;choices.classList.add('mix-choices');
+ const tabs=[...choices.querySelectorAll('button')];if(tabs.length===2){iconize(tabs[0],'voice','Narration');iconize(tabs[1],'tape','Music / FX')}
+ function refreshMixDesign(){const muted=audioTracks[mixKey].muted;const label=muted?'Unmute':'Mute';if(mute.getAttribute('aria-label')!==label||!mute.querySelector('svg'))iconize(mute,muted?'unmute':'mute',label);tabs.forEach((b,i)=>b.setAttribute('aria-pressed',String(mixKey===(i===0?'narration':'cassette'))));}
+ const oldMixerDesign=showMixer;showMixer=function(key){oldMixerDesign(key);refreshMixDesign()};refreshMixDesign();
+ const mixDesignCSS=document.createElement('style');mixDesignCSS.textContent=`
+ .mix-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:10px}
+ .mix-tools button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;background:transparent!important;border:0!important;color:#ddd;font-size:11px!important;min-width:0}
+ .mix-tools svg,.mix-choices svg{width:21px;height:21px;flex:none}
+ .mix-choices{display:grid!important;grid-template-columns:1fr 1fr;gap:6px!important}
+ .mix-choices button{display:flex;align-items:center;justify-content:center;gap:7px;background:#252529!important;border:1px solid #38383d!important}
+ .mix-choices button[aria-pressed=true]{color:#d9c28c!important;background:#353128!important;border-color:#786844!important}
+ .moe-sheet-head{box-shadow:0 5px 8px #1b1b1e}
+ `;document.head.append(mixDesignCSS);
+}
+document.querySelector('.logo').title='MOE Studio V0.19 audio control refinement';
 </script></body></html>
