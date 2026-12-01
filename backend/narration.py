@@ -1,6 +1,6 @@
 """Local development narration service. Not a public production API."""
 import io
-import os
+import logging
 import threading
 import wave
 from functools import lru_cache
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 app = FastAPI(title="MOE Narration Engine")
 app.add_middleware(CORSMiddleware, allow_origins=["https://techstock66.github.io","http://localhost:8000","http://127.0.0.1:8000"], allow_methods=["GET","POST"], allow_headers=["Content-Type"])
+logger = logging.getLogger(__name__)
 lock = threading.Lock()
 VOICES = {"test-female":"af_heart","test-male":"am_michael"}
 
@@ -38,9 +39,13 @@ def narration(req: Narration):
         raise HTTPException(429,"Narration engine busy")
     try:
         chunks = [np.asarray(audio,dtype=np.float32) for _,_,audio in pipeline()(req.text.strip(),voice=VOICES[req.voice],speed=req.speed) if audio is not None]
+        chunks = [chunk.reshape(-1) for chunk in chunks if chunk.size]
         if not chunks:
             raise HTTPException(502,"No audio generated")
-        pcm = (np.clip(np.concatenate(chunks),-1,1)*32767).astype("<i2")
+        samples = np.concatenate(chunks)
+        if not np.isfinite(samples).all() or not np.any(samples):
+            raise HTTPException(502,"Invalid audio generated")
+        pcm = (np.clip(samples,-1,1)*32767).astype("<i2")
         out = io.BytesIO()
         with wave.open(out,"wb") as wav:
             wav.setnchannels(1)
@@ -48,5 +53,10 @@ def narration(req: Narration):
             wav.setframerate(24000)
             wav.writeframes(pcm.tobytes())
         return Response(out.getvalue(),media_type="audio/wav",headers={"Content-Disposition":"attachment; filename=moe-narration.wav"})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Narration generation failed")
+        raise HTTPException(503,"Narration engine unavailable; check server logs") from exc
     finally:
         lock.release()
