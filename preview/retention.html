@@ -149,10 +149,10 @@ function seekAt(sec){t=Math.max(0,Math.min(total(),sec));const i=locate(t);if(i!
 function placeScroll(){const pad=timeScroll.clientWidth/2;timeScroll.style.paddingInline=pad+'px';timeContent.style.minWidth='0';timeScroll.scrollLeft=timeX(t);scrollTarget=timeScroll.scrollLeft}
 const priorClock=updateClock;updateClock=function(){priorClock();if(playing){placeScroll()}};
 let manualScrub=false,scrubFrame=0,scrubEnd=0;
-function beginManualScrub(){clearTimeout(scrubEnd);manualScrub=true;scrollTarget=null;if(playing){playing=false;last=0;$('play').textContent='▶ Play';videoEl?.pause();syncAudio(true);updateClock()}}
+function beginManualScrub(){clearTimeout(scrubEnd);manualScrub=true;scrollTarget=null;pauseTransport30()}
 function finishManualScrub(){clearTimeout(scrubEnd);scrubEnd=setTimeout(()=>{manualScrub=false},180)}
 timeScroll.addEventListener('pointerdown',beginManualScrub,{capture:true,passive:true});
-timeScroll.addEventListener('touchstart',beginManualScrub,{capture:true,passive:true});
+if(!window.PointerEvent)timeScroll.addEventListener('touchstart',beginManualScrub,{capture:true,passive:true});
 for(const event of ['pointerup','pointercancel','touchend','touchcancel'])window.addEventListener(event,finishManualScrub,{passive:true});
 timeScroll.addEventListener('scroll',()=>{if(!manualScrub&&scrollTarget!==null&&Math.abs(timeScroll.scrollLeft-scrollTarget)<1){scrollTarget=null;return}if(playing)return;scrollTarget=null;if(scrubFrame)return;scrubFrame=requestAnimationFrame(()=>{scrubFrame=0;if(!playing)seekAt(xTime(timeScroll.scrollLeft))});if(manualScrub)finishManualScrub()},{passive:true});
 $('play').addEventListener('click',()=>{manualScrub=false;clearTimeout(scrubEnd);if(scrubFrame){cancelAnimationFrame(scrubFrame);scrubFrame=0}},true);
@@ -624,4 +624,20 @@ $('moeDownload').onclick=()=>{if(!generatedURL33)return;const a=document.createE
 $('moeInsert').onclick=()=>{if(!generated33)return;try{const dt=new DataTransfer();dt.items.add(generated33);const input=$('narrationFile');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));$('moeAudition').pause();vs.close()}catch(e){$('vsStatus').textContent='Download WAV and import manually on this device.'}};
 vs.addEventListener('close',()=>$('moeAudition').pause());
 document.querySelector('.logo').title='MOE Studio V0.33 narration integration';
+/* V0.35: coalesced paused seeking and single video play request */
+buildMark.textContent='0.35';
+const videoState35=new WeakMap();
+syncMotionFrame=function(force=false){
+ const el=videoEl;if(!el)return;
+ let state=videoState35.get(el);if(!state){state={pending:false};videoState35.set(el,state)}
+ const active=playing&&!manualScrub;
+ if(Number.isFinite(el.duration)&&el.duration>0&&!el.seeking){
+  const target=Math.max(0,t-startOf(selected))%el.duration;
+  if(Math.abs(el.currentTime-target)>(active&&!force ? .45 : .035)){try{el.currentTime=target}catch{}}
+ }
+ if(!active){if(!el.paused)el.pause();return}
+ if(el.paused&&!state.pending){state.pending=true;try{Promise.resolve(el.play()).catch(()=>{}).finally(()=>{state.pending=false;if(!playing||manualScrub||videoEl!==el)el.pause()})}catch{state.pending=false}}
+};
+finishManualScrub=function(){if(!manualScrub)return;clearTimeout(scrubEnd);scrubEnd=setTimeout(()=>{manualScrub=false;syncMotionFrame(true);updateClock()},180)};
+document.querySelector('.logo').title='MOE Studio V0.35 playback stabilization';
 </script></body></html>
