@@ -560,4 +560,23 @@ buttons.Hook.onclick=()=>{closeSheet();contextTools([['Hook',()=>{openSheet(hook
 buttons.Text.onclick=()=>{closeSheet();contextTools([['Edit text',()=>openSheet(sheetEntries[1][0])],['Captions',()=>{openSheet(hookPanel);labTabs.children[1].click()}],['Sync',()=>openSheet(autoPanel)]])};
 }
 document.querySelector('.logo').title='MOE Studio V0.28 interaction pass';
+
+/* V0.29 measured viewport geometry, overriding legacy size constraints */
+buildMark.textContent='0.29';
+const fit29=document.createElement('style');fit29.textContent=`
+@media(max-width:900px){
+body.app-shell:not(.clean-preview) .viewer{padding:4px!important;gap:4px!important;margin:4px 8px!important}
+body.app-shell:not(.clean-preview)>.timeline{flex-basis:164px!important;height:164px!important;padding:4px 8px!important}
+body.app-shell .seek-shell{min-height:120px!important}
+body.app-shell .seek-shell #clips,body.app-shell .seek-shell #clips .clip{height:32px!important}
+body.app-shell .seek-shell .unified-lane{height:22px!important;margin:2px 0!important}
+body.app-shell .seek-shell .text-lane{height:22px!important}
+body.app-shell .seek-shell #ruler{height:20px!important}
+body.app-shell .seek-shell .center-needle{top:20px!important}
+}
+`;document.head.append(fit29);
+const viewer29=document.querySelector('.viewer'),stage29=document.querySelector('.stage-wrap'),bar29=document.querySelector('.playbar');
+function fitCanvas29(){if(!sheetMedia.matches||document.body.classList.contains('clean-preview')){for(const k of ['width','height','max-width','max-height'])stage29.style.removeProperty(k);return}const h=Math.floor(Math.min(innerWidth*.55*16/9,viewer29.clientHeight-(bar29?.offsetHeight||40)-16));if(h<100)return;for(const [k,v] of [['width',h*9/16],['height',h],['max-width',h*9/16],['max-height',h]])stage29.style.setProperty(k,v+'px','important');}
+const fitObserver29=new ResizeObserver(()=>requestAnimationFrame(fitCanvas29));fitObserver29.observe(viewer29);if(bar29)fitObserver29.observe(bar29);new MutationObserver(fitCanvas29).observe(document.body,{attributes:true,attributeFilter:['class']});fitCanvas29();
+document.querySelector('.logo').title='MOE Studio V0.29 measured canvas';
 </script></body></html>
