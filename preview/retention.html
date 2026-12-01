@@ -592,4 +592,26 @@ const oldPlay30=$('play').onclick;$('play').onclick=function(e){manualScrub=fals
 const end30=updateClock;updateClock=function(){end30();if(!playing){videoEl?.pause();for(const a of Object.values(audioTracks))if(!a.paused)a.pause()}};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pauseTransport30();updateClock()}});
 document.querySelector('.logo').title='MOE Studio V0.30 transport';
+
+/* V0.31: audio transport ownership and bounded drift correction */
+buildMark.textContent='0.31';
+const transportAudio31=new WeakMap();
+syncAudio=function(force=false){
+ for(const a of Object.values(audioTracks)){
+  if(!a.getAttribute('src'))continue;
+  let state=transportAudio31.get(a);if(!state||state.src!==a.src){state={src:a.src,pending:false,lastSeek:-Infinity,wasPlaying:false};transportAudio31.set(a,state)}
+  const active=playing&&!manualScrub&&t<total()&&(!Number.isFinite(a.duration)||t<a.duration);
+  if(!active){if(!a.paused)a.pause();state.wasPlaying=false;continue}
+  if(a.readyState<1)continue;
+  const now=performance.now(),target=Math.max(0,Math.min(t,Number.isFinite(a.duration)?a.duration:t));
+  const drift=Math.abs(a.currentTime-target);
+  if(!a.seeking&&((!state.wasPlaying&&drift>.08)||(drift>1.0&&now-state.lastSeek>2000))){try{a.currentTime=target;state.lastSeek=now}catch{}}
+  state.wasPlaying=true;
+  if(a.paused&&!state.pending){state.pending=true;try{Promise.resolve(a.play()).catch(err=>{if(err.name!=='AbortError')console.warn('MOE audio playback',err.name)}).finally(()=>{state.pending=false;if(!playing||manualScrub)a.pause()})}catch{state.pending=false}}
+ }
+};
+for(const a of Object.values(audioTracks)){a.addEventListener('loadedmetadata',()=>syncAudio());a.addEventListener('canplay',()=>syncAudio());}
+const play31=$('play').onclick;
+$('play').onclick=function(e){if(!playing){for(const a of Object.values(audioTracks)){if(!a.getAttribute('src')||a.readyState<1)continue;try{a.currentTime=Math.min(t,Number.isFinite(a.duration)?a.duration:t)}catch{}const state=transportAudio31.get(a);if(state)state.lastSeek=performance.now()}}play31.call(this,e)};
+document.querySelector('.logo').title='MOE Studio V0.31 audio transport';
 </script></body></html>
