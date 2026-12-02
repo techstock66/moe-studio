@@ -438,7 +438,7 @@ const motionDB=new Promise((resolve,reject)=>{const q=indexedDB.open('moe-motion
 const recoveryStatus=document.createElement('p');recoveryStatus.setAttribute('role','status');$('media').after(recoveryStatus);
 async function motionStore(value){const db=await motionDB;return new Promise((resolve,reject)=>{const tx=db.transaction('state',value===undefined?'readonly':'readwrite');const st=tx.objectStore('state');const q=value===undefined?st.get('project'):st.put(value,'project');tx.oncomplete=()=>resolve(q.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}
 let restored=false,saveTimer,dirty=false,saveRevision=0;
-async function persistMotion(){if(!restored)return;const revision=saveRevision;try{await motionStore({scenes:JSON.parse(JSON.stringify(scenes)),library:mediaLibrary.slice()});if(revision===saveRevision){recoveryStatus.textContent='Project media saved on this device';dirty=false}}catch{dirty=true;recoveryStatus.textContent='Local save failed. Export a project backup.'}}
+async function persistMotion(){if(!restored)return;const revision=saveRevision;try{await motionStore({scenes:JSON.parse(JSON.stringify(scenes)),library:mediaLibrary.slice()});if(revision===saveRevision){recoveryStatus.textContent='Project media saved on this device';dirty=false}return true}catch{dirty=true;recoveryStatus.textContent='Local save failed. Export a project backup.';return false}}
 function queueMotionSave(){if(!restored)return;dirty=true;saveRevision++;clearTimeout(saveTimer);saveTimer=setTimeout(persistMotion,500)}
 const persistRender=render;render=function(){persistRender();queueMotionSave()};
 $('media').onchange=async e=>{const files=Array.from(e.target.files);const target=scenes[selected]?.id;e.target.value='';if(!files.length)return;if(!restored){recoveryStatus.textContent='Wait for local recovery before importing.';return}if(files.some(file=>!file.size||!(/^(image|video)\//.test(file.type)))){recoveryStatus.textContent='Import rejected: empty or unsupported media file.';return}try{for(const file of files)await inspectMedia38(file,file.type.startsWith('video'));checkpoint();for(const [i,file] of files.entries()){const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file)});const asset={name:file.name,size:file.size,type:file.type,data};mediaLibrary.push(asset);if(i===0){const scene=scenes.find(x=>x.id===target);if(scene){scene.media=data;scene.mediaType=file.type.startsWith('video')?'video':'image'}}}paintMediaLibrary();render();await persistMotion()}catch(err){recoveryStatus.textContent='Media import failed: '+err.message}};
@@ -625,7 +625,7 @@ $('moeInsert').onclick=()=>{if(!generated33)return;try{const dt=new DataTransfer
 vs.addEventListener('close',()=>$('moeAudition').pause());
 document.querySelector('.logo').title='MOE Studio V0.33 narration integration';
 /* V0.35: coalesced paused seeking and single video play request */
-buildMark.textContent='0.38';
+buildMark.textContent='0.39';
 const videoState35=new WeakMap();
 syncMotionFrame=function(force=false){
  const el=videoEl;if(!el)return;
@@ -641,4 +641,15 @@ syncMotionFrame=function(force=false){
 finishManualScrub=function(){if(!manualScrub)return;clearTimeout(scrubEnd);scrubEnd=setTimeout(()=>{manualScrub=false;syncMotionFrame(true);updateClock()},180)};
 document.querySelector('.logo').title='MOE Studio V0.37 stability batch';
 async function inspectMedia38(blob,video){const url=URL.createObjectURL(blob);const el=document.createElement(video?'video':'img');try{return await new Promise((resolve,reject)=>{const finish=(err)=>{clearTimeout(timer);el.onload=el.onloadeddata=el.onerror=null;if(err)return reject(err);const width=video?el.videoWidth:el.naturalWidth,height=video?el.videoHeight:el.naturalHeight;if(!width||!height)return reject(Error('Missing media dimensions'));resolve({width,height,duration:video?el.duration:null})};const timer=setTimeout(()=>finish(Error('Media decoding timed out')),15000);el.onerror=()=>finish(Error('Media cannot be decoded'));if(video){el.preload='auto';el.muted=true;el.playsInline=true;el.onloadeddata=()=>finish()}else el.onload=()=>finish();el.src=url})}finally{if(video){el.pause();el.removeAttribute('src');el.load()}URL.revokeObjectURL(url)}}
+
+// V0.39 local-first project controls; portable JSON remains an explicit backup.
+const backup39=$('save').onclick,import39=$('load').onclick;
+const menu39=$('save').parentElement;
+const backupButton39=document.createElement('button');backupButton39.textContent='Export project backup';backupButton39.onclick=()=>backup39();menu39.insertBefore(backupButton39,$('load'));
+$('save').textContent='Save on this device';
+$('save').onclick=async()=>{if(!restored)return alert('Project recovery is still loading.');clearTimeout(saveTimer);const ok=await persistMotion();alert(ok?'Project saved on this device. Keep a separate backup for recovery.':'Local save failed. Export a project backup.');};
+$('load').textContent='Import project backup';$('load').onclick=import39;
+const reopen39=document.createElement('button');reopen39.textContent='Reopen last local save';menu39.insertBefore(reopen39,$('load'));
+reopen39.onclick=async()=>{if(!restored)return alert('Recovery is still loading.');if(!confirm('Reopen the last saved visual project? Current unsaved visual edits may be lost.'))return;clearTimeout(saveTimer);try{const p=await motionStore();if(!p||!Array.isArray(p.scenes)||!p.scenes.length)throw Error('No saved project found');pauseTransport30();checkpoint();scenes=p.scenes;mediaLibrary.splice(0,mediaLibrary.length,...(p.library||[]));selected=0;t=0;paintMediaLibrary();render();alert('Visual project restored. Audio uses the separate local audio store.')}catch(e){alert('Recovery failed: '+e.message)}};
+document.querySelector('.logo').title='MOE Studio V0.39 local project workflow';
 </script></body></html>
