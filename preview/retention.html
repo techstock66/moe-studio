@@ -665,4 +665,21 @@ phases.replaceChildren();for(const sec of [0,1,2,3]){const b=document.createElem
 $('riHookCheck').onclick=()=>{const h=hook41(scenes);$('riHookResult').textContent='First scene: '+h.hold.toFixed(2)+'s; '+(h.cuts.length?'Cuts at '+h.cuts.join(', ')+'s.':'No cut before 3s.')+' '+(h.caption?'Opening scene has caption text.':'No opening caption.')+' Review first frame, emotional progression, internal camera motion and actual narration/caption timing manually. '+(h.hold>2?'Test meaningful visual progression before 2s.':'Review transition quality.')};
 const preset41=document.createElement('section');preset41.className='ri';preset41.innerHTML='<h3>MOE — Cinematic Short 01</h3><p>Experimental 7–9s: 0–1s hook; 1–2s progression; 2–5.5s payoff; final 1–1.5s branded ending. Adjust remaining timing to fit the message.</p><p>Internal targets: 60% average retention; 20% completion; improved 2s retention, shares and saves. Not forecasts.</p><button id="presetReview41">Review current duration</button><p id="presetResult41"></p>';hook.append(preset41);$('presetReview41').onclick=()=>{$('presetResult41').textContent='Current duration: '+total().toFixed(2)+'s. '+(total()>=7&&total()<=9?'Within experimental range.':'Outside experimental range.')+' No edits applied.'};
 buildMark.textContent='0.41';document.querySelector('.logo').title='MOE Studio V0.41 retention evidence';
+
+/* V0.42 mobile timeline layout */
+function timelinePad42(width,mobile){return mobile?Math.min(width/2,Math.max(54,width*.23)):width/2}
+if(timelinePad42(390,true)!==89.7&&Math.abs(timelinePad42(390,true)-89.7)>.001)throw Error('Timeline geometry test failed');
+const layout42=document.createElement('style');layout42.textContent=`
+@media(max-width:900px){
+body.app-shell>.timeline,body.app-shell.moe-sheet-open>.timeline{flex:0 0 232px!important}
+body.app-shell .seek-shell .center-needle{left:var(--moe-anchor,23%)!important}
+body.app-shell .seek-shell .unified-lane{height:31px!important;margin:3px 0!important}
+body.app-shell .seek-shell .text-lane{height:28px!important}
+body.app-shell .seek-shell .unified-clip canvas{opacity:.9!important;height:100%!important}
+body.app-shell .seek-shell .unified-clip span{font-size:11px!important;text-shadow:0 1px 3px #000}
+}
+`;document.head.append(layout42);
+placeScroll=function(){if(manualScrub)return;const pad=timelinePad42(timeScroll.clientWidth,sheetMedia.matches);if(pad!==cachedPad){cachedPad=pad;timeScroll.style.setProperty('--seek-pad',pad+'px');seekShell.style.setProperty('--moe-anchor',pad+'px');timeScroll.style.paddingInline='0'}const desired=timeX(t);if(Math.abs(timeScroll.scrollLeft-desired)>.5){scrollTarget=desired;timeScroll.scrollLeft=desired;scrollTarget=timeScroll.scrollLeft}};
+cachedPad=-1;placeScroll();
+buildMark.textContent='0.42';document.querySelector('.logo').title='MOE Studio V0.42 mobile timeline';
 </script></body></html>
