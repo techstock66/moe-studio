@@ -6,10 +6,14 @@ from fastapi.responses import FileResponse
 
 from media import router
 from narration import narration, health
+from metricool import router as metricool_router
+from voice_catalog import router as voice_router
 
 app = FastAPI(title="MOE Studio")
 root = Path(__file__).resolve().parent.parent
 app.include_router(router)
+app.include_router(metricool_router)
+app.include_router(voice_router)
 app.get("/health")(health)
 app.post("/narration")(narration)
 
@@ -23,7 +27,7 @@ def editor():
 def static_asset(asset: str):
     allowed = {
         "index.html", "legacy.html", "preview/index.html", "preview/retention.html",
-        "preview/studio.js", "manifest.webmanifest", "service-worker.js",
+        "preview/studio.js", "preview/compositor.js", "manifest.webmanifest", "service-worker.js",
         "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
     }
     if asset not in allowed:

@@ -1,4 +1,4 @@
-# MOE Studio 0.46 release candidate
+# MOE Studio 0.46 RC2
 
 MOE Studio is an iPhone-oriented video editor with a persistent preview, multitrack timeline, Voice Studio, Retention Lab, and independent platform editions. The main entry opens the black-and-gold editor at `/preview/retention.html`. Earlier editor builds remain under `/legacy.html` and `/preview/index.html`.
 
@@ -52,3 +52,5 @@ MOE_URL=http://127.0.0.1:8000 node tests/workspace.cjs
 ```
 
 Set `MOE_CHROMIUM` to an installed Chromium executable when appropriate. Set `MOE_METRICOOL_REPORT` to a local connector report to include the report-import check. See [release notes and completion matrix](docs/RELEASE_0.46.md) and [commercial release gates](docs/RELEASE_GATES.md).
+
+See [RC2 acceptance, deployment configuration, and test results](docs/RELEASE_RC2.md). The original [RC1 matrix](docs/RELEASE_0.46.md) is retained as a release record.

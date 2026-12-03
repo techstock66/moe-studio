@@ -5,3 +5,4 @@ numpy
 soundfile
 
 python-multipart
+safetensors

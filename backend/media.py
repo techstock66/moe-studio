@@ -52,7 +52,7 @@ def inspect(path):
     crop = re.findall(r"crop=(\d+:\d+:\d+:\d+)", log)
     return {
         "width": video.get("width"), "height": video.get("height"),
-        "aspect": video.get("display_aspect_ratio"), "frameRate": video.get("avg_frame_rate"),
+        "aspect": video.get("display_aspect_ratio"), "frameRate": video.get("avg_frame_rate"), "frameCount": video.get("nb_frames"),
         "videoCodec": video.get("codec_name"), "audioCodec": audio.get("codec_name"),
         "duration": float(metadata["format"]["duration"]) if "duration" in metadata["format"] else None,
         "videoStart": video.get("start_time"), "audioStart": audio.get("start_time"),
@@ -127,7 +127,7 @@ def subtitles(path, scenes, captions):
 
 
 async def inputs(request, directory):
-    form = await request.form(max_files=70, max_fields=4, max_part_size=1024 * 1024)
+    form = await request.form(max_files=480, max_fields=4, max_part_size=1024 * 1024)
     try:
         manifest = json.loads(form.get("manifest", "{}"))
         if not isinstance(manifest, dict):
@@ -136,7 +136,7 @@ async def inputs(request, directory):
         for key, upload in form.multi_items():
             if key == "manifest":
                 continue
-            if not re.fullmatch(r"(?:visual\d+|audio\d+|file)", key) or key in paths or not hasattr(upload, "read"):
+            if not re.fullmatch(r"(?:visual\d+|audio\d+|caption\d+|file)", key) or key in paths or not hasattr(upload, "read"):
                 raise ValueError("Invalid media field")
             path = directory / key
             with path.open("wb") as output:
@@ -158,7 +158,7 @@ def render(directory, project, assets):
     ordered, frame = [], 0
     sources = []
     for index, scene in enumerate(scenes):
-        count = round(number(scene["duration"], 0.5, 120) * FPS)
+        count = math.floor(number(scene["duration"], 0.5, 120) * FPS + .5)
         if frame + count > 180 * FPS:
             raise ValueError("Export supports up to 180 seconds")
         duration = count / FPS
@@ -200,14 +200,54 @@ def render(directory, project, assets):
         if scene.get("fade"):
             fade = min(count // 2, 9)
             filters.extend([f"fade=in:s=0:n={fade}", f"fade=out:s={count-fade}:n={fade}"])
-        filters.append("format=yuv420p")
-        ffmpeg(*options, "-vf", ",".join(filters), "-frames:v", count, "-an", "-c:v", "libx264",
-               "-threads", 3, "-preset", "ultrafast", directory / f"segment{index}.mp4")
+        layers = [layer for layer in scene.get("layers", []) if layer["kind"] == "image"]
+        if len(layers) > 8:
+            raise ValueError("Export supports up to eight visual overlays per scene")
+        chain = ["[0:v]" + (",".join(filters) or "null") + "[base0]"]
+        for position, layer in enumerate(layers, start=1):
+            overlay = assets[layer["asset"]]
+            image_width = round(number(layer.get("width", 35), 5, 100) / 100 * WIDTH)
+            x = number(layer.get("x", 50), 0, 100) / 100 * WIDTH
+            y = number(layer.get("y", 50), 0, 100) / 100 * HEIGHT
+            options.extend([*LOCAL_INPUT, "-i", overlay])
+            chain.append(f"[{position}:v]scale={image_width}:-1,format=rgba[image{position}]")
+            chain.append(f"[base{position-1}][image{position}]overlay=x={x}-overlay_w/2:y={y}-overlay_h/2:format=auto[base{position}]")
+        chain.append(f"[base{len(layers)}]format=yuv420p[out]")
+        ffmpeg(*options, "-filter_complex", ";".join(chain), "-map", "[out]",
+               "-frames:v", count, "-an", "-c:v", "libx264", "-threads", 3,
+               "-preset", "ultrafast", directory / f"segment{index}.mp4")
         sources.append({"scene": index + 1, "requiresUpscaling": upscaled})
     timeline = frame / FPS
     (directory / "segments").write_text("".join(f"file segment{i}.mp4\n" for i in range(len(scenes))))
-    subtitles(directory / "captions.ass", ordered, project.get("captions", {}))
     parameters = ["-f", "concat", "-safe", "0", "-i", directory / "segments"]
+    filters = []
+    cues = project.get("captionRasters")
+    next_input = 1
+    if cues:
+        if not isinstance(cues,list) or len(cues) > 800:
+            raise ValueError("Invalid caption raster timeline")
+        playlist = []
+        end_frame = 0
+        for cue in cues:
+            asset = cue["asset"]
+            if not re.fullmatch(r"caption\d+", asset) or asset not in assets:
+                raise ValueError("Caption raster is missing")
+            count = cue["frames"]
+            if type(count) is not int or not 1 <= count <= frame:
+                raise ValueError("Invalid caption raster duration")
+            end_frame += count
+            playlist.extend([f"file {asset}", "option framerate 30", f"duration {count/FPS:.9f}"])
+        if end_frame != frame:
+            raise ValueError("Caption timeline duration differs from the project")
+        playlist.extend([f"file {cues[-1]['asset']}", "option framerate 30"])
+        (directory / "raster-segments").write_text("\n".join(playlist) + "\n")
+        parameters.extend(["-protocol_whitelist","file","-format_whitelist","concat,png_pipe",
+                           "-f","concat","-safe","0","-i",directory / "raster-segments"])
+        filters.append("[0:v]settb=1/30,setpts=N[base];[1:v]format=rgba[caption];[base][caption]overlay=format=auto,format=yuv420p[video]")
+        next_input += 1
+    else:
+        subtitles(directory / "captions.ass", ordered, project.get("captions", {}))
+        filters.append(f"[0:v]ass={directory / 'captions.ass'}[video]")
     mix = []
     for track in project.get("audio", []):
         if track.get("mute"):
@@ -215,24 +255,28 @@ def render(directory, project, assets):
         media = assets[track["asset"]]
         volume = number(track.get("volume", 1), 0, 1)
         delay = round(number(track.get("start", 0), 0, 180) * 1000)
-        index = len(mix) + 1
+        index = next_input + len(mix)
         parameters.extend([*LOCAL_INPUT, "-i", media])
-        mix.append(f"[{index}:a]aresample=48000,volume={volume},adelay={delay}:all=1[a{index}]")
+        filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume},adelay={delay}:all=1[a{index}]")
+        mix.append(f"[a{index}]")
     if mix:
-        mix.append("".join(f"[a{i}]" for i in range(1, len(mix) + 1))
-                   + f"amix=inputs={len(mix)}:normalize=0,alimiter=limit=0.95:level=0:latency=1,apad[audio]")
-        parameters.extend(["-filter_complex", ";".join(mix), "-map", "0:v", "-map", "[audio]"])
+        filters.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0,alimiter=limit=0.794:level=0:latency=1,apad[audio]")
+        audio_map = "[audio]"
     else:
-        parameters.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"])
+        parameters.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        audio_map = f"{next_input}:a"
+    parameters.extend(["-filter_complex",";".join(filters),"-map","[video]","-map",audio_map])
     output = directory / "moe-studio.mp4"
-    ffmpeg(*parameters, "-vf", f"ass={directory / 'captions.ass'}", "-t", timeline,
+    ffmpeg(*parameters, "-t", timeline, "-r", FPS,
            "-c:v", "libx264", "-threads", 3, "-preset", "veryfast", "-crf", 19, "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output)
     report = inspect(output)
     if (report["width"], report["height"], report["videoCodec"], report["audioCodec"], report["frameRate"]) != (WIDTH, HEIGHT, "h264", "aac", "30/1"):
         raise ValueError("Output format verification failed")
-    if report["duration"] is None or abs(report["duration"] - timeline) > 0.07:
+    if report["frameCount"] != str(frame) or report["duration"] is None or abs(report["duration"] - timeline) > 0.07:
         raise ValueError("Output duration verification failed")
+    if mix and report["peakDbfs"] is not None and report["peakDbfs"] >= -.1:
+        raise ValueError("Decoded audio reached the clipping threshold. Reduce track levels and export again.")
     report["sources"] = sources
     return output, report
 

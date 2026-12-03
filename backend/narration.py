@@ -11,6 +11,8 @@ from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from voice_catalog import catalog
+
 app = FastAPI(title="MOE Narration Engine")
 app.add_middleware(CORSMiddleware, allow_origins=["https://techstock66.github.io","http://localhost:8000","http://127.0.0.1:8000"], allow_methods=["GET","POST"], allow_headers=["Content-Type"])
 logger = logging.getLogger(__name__)
@@ -33,19 +35,31 @@ def health():
 
 @app.post("/narration")
 def narration(req: Narration):
-    if req.voice not in VOICES or not req.text.strip():
+    voice = VOICES.get(req.voice)
+    official = catalog().get(req.voice.removeprefix("official-")) if req.voice.startswith("official-") else None
+    if (not voice and not (official and "embedding" in official)) or not req.text.strip():
         raise HTTPException(400,"Invalid voice or empty narration")
     if not lock.acquire(blocking=False):
         raise HTTPException(429,"Narration engine busy")
     try:
-        chunks = [np.asarray(audio,dtype=np.float32) for _,_,audio in pipeline()(req.text.strip(),voice=VOICES[req.voice],speed=req.speed) if audio is not None]
+        if official:
+            from safetensors.torch import load_file
+            voice = load_file(str(official["embedding"]))["voice"]
+            if voice.ndim != 3 or voice.shape[1:] != (1,256) or voice.shape[0] < 510:
+                raise HTTPException(422,"The approved Kokoro embedding has an invalid shape.")
+        chunks = [np.asarray(audio,dtype=np.float32) for _,_,audio in pipeline()(req.text.strip(),voice=voice,speed=req.speed) if audio is not None]
+        if official:
+            from safetensors.torch import load_file
+            voice = load_file(str(official["embedding"]))["voice"]
+            if voice.ndim != 3 or voice.shape[1:] != (1,256) or voice.shape[0] < 510:
+                raise HTTPException(422,"The approved Kokoro embedding has an invalid shape.")
         chunks = [chunk.reshape(-1) for chunk in chunks if chunk.size]
         if not chunks:
             raise HTTPException(502,"No audio generated")
         samples = np.concatenate(chunks)
         if not np.isfinite(samples).all() or not np.any(samples):
             raise HTTPException(502,"Invalid audio generated")
-        pcm = (np.clip(samples,-1,1)*32767).astype("<i2")
+        pcm = (samples * min(1, .794 / np.max(np.abs(samples))) * 32767).astype("<i2")
         out = io.BytesIO()
         with wave.open(out,"wb") as wav:
             wav.setnchannels(1)

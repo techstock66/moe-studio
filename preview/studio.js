@@ -3,7 +3,18 @@
   const platforms = {master:'Master', fb:'Facebook', ig:'Instagram', tt:'TikTok', yt:'YouTube Shorts', sc:'Snapchat'};
   const tracks = Object.keys(audioTracks);
   const endpoint = name => new URL('../' + name, location.href);
-  const clone = value => structuredClone(value);
+  function clone(value) {
+    if (value instanceof Blob || value == null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(clone);
+    return Object.fromEntries(Object.entries(value).map(([key,item]) => [key,clone(item)]));
+  }
+
+  async function timedFetch(url, init, timeout) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try { return await fetch(url,{...init,signal:controller.signal}); }
+    finally { clearTimeout(timer); }
+  }
   const report = document.createElement('p');
   report.setAttribute('role', 'status');
   recoveryStatus.after(report);
@@ -64,6 +75,10 @@
     .studio-dialog audio,.studio-dialog img { max-width:100% }
     .studio-dialog .studio-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:.35rem }
     .studio-position { width:6rem; margin:.35rem }
+    .studio-visual-layers,.studio-caption-canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3 }
+    .studio-visual-layers img { position:absolute; transform:translate(-50%,-50%); height:auto }
+    .studio-caption-handle { color:transparent!important; text-shadow:none!important }
+    @media(max-height:480px) { .studio-dialog { max-height:92vh } }
     .studio-video-fade { position:absolute; inset:0; background:black; z-index:2; pointer-events:none }
   `;
   document.head.append(style);
@@ -77,14 +92,89 @@
     request.onerror = () => reject(request.error);
   });
 
-  async function storage(value) {
+  const encodedFiles = new WeakMap();
+  async function deviceRecord(value) {
+    const assets = [], indexes = new Map();
+    async function walk(item) {
+      if (item instanceof File) {
+        if (!encodedFiles.has(item)) encodedFiles.set(item,encode45(item));
+        return {$file:[item.name,item.type,item.lastModified], data:await walk(await encodedFiles.get(item))};
+      }
+      if (typeof item === 'string' && item.startsWith('data:')) {
+        if (!indexes.has(item)) {
+          indexes.set(item,assets.length);
+          assets.push(item);
+        }
+        return {$media:indexes.get(item)};
+      }
+      if (Array.isArray(item)) return Promise.all(item.map(walk));
+      if (item && typeof item === 'object') {
+        return Object.fromEntries(await Promise.all(Object.entries(item).map(async ([key,entry]) => [key,await walk(entry)])));
+      }
+      return item;
+    }
+    const state = await walk(value);
+    return {schema:2, assets, state};
+  }
+
+  async function restoreDevice(record) {
+    if (record?.schema !== 2) return record;
+    const files = new Map();
+    async function walk(item) {
+      if (Array.isArray(item)) return Promise.all(item.map(walk));
+      if (item && typeof item === 'object') {
+        if (Number.isInteger(item.$media)) return record.assets[item.$media];
+        if (Array.isArray(item.$file)) {
+          const [name,type,lastModified] = item.$file;
+          const data = await walk(item.data);
+          const key = JSON.stringify([item.data.$media,name,type,lastModified]);
+          if (!files.has(key)) files.set(key,(async () => {
+            const blob = await (await fetch(data)).blob();
+            const file = new File([blob],name,{type,lastModified});
+            encodedFiles.set(file,Promise.resolve(data));
+            return file;
+          })());
+          return files.get(key);
+        }
+        return Object.fromEntries(await Promise.all(Object.entries(item).map(async ([key,entry]) => [key,await walk(entry)])));
+      }
+      return item;
+    }
+    const state = await walk(record.state);
+    state.version = record.version;
+    return state;
+  }
+
+  let diskVersion = 0, writeQueue = Promise.resolve(), preservePrior = false;
+  async function storage(value, key = 'rc2-current') {
     const db = await database;
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('workspace', value ? 'readwrite' : 'readonly');
       const store = transaction.objectStore('workspace');
-      const request = value ? store.put(value, 'library') : store.get('library');
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = transaction.onerror = () => reject(transaction.error);
+      const request = store.get(key);
+      let result, conflict;
+      request.onsuccess = () => {
+        result = request.result;
+        if (!value) return;
+        if ((result?.version || 0) !== diskVersion) {
+          conflict = Error('Another tab saved this library. Export a backup, then reopen the editor.');
+          transaction.abort();
+          return;
+        }
+        value.version = diskVersion + 1;
+        try {
+          if (result && !preservePrior) store.put(result,'rc2-previous');
+          store.put(value,'rc2-current');
+        } catch (error) {
+          conflict = error;
+          transaction.abort();
+        }
+      };
+      transaction.oncomplete = () => {
+        if (value) { diskVersion = value.version; preservePrior = false; }
+        resolve(result);
+      };
+      transaction.onabort = transaction.onerror = event => reject(conflict || transaction.error || event.target.error);
     });
   }
 
@@ -93,6 +183,9 @@
   let voiceHistory = [];
   let libraryRecords = [];
   let inspection;
+  const undoStacks = new Map();
+  let editingHistory, writtenSignature;
+  let restoringHistory = false;
   const working = () => workspace.projects[active];
 
   function snapshot() {
@@ -120,20 +213,81 @@
     workspace.active = active;
   }
 
+  function signature(state) {
+    return JSON.stringify(state, (_,value) => value instanceof File
+      ? {file:value.name, type:value.type, bytes:value.size, changed:value.lastModified}
+      : value);
+  }
+
+  function recordHistory() {
+    if (!ready || restoringHistory) return;
+    capture();
+    const project = working();
+    const current = signature(project);
+    if (editingHistory.last.hash === current) { updateHistory(); return; }
+    editingHistory.past.push(editingHistory.last);
+    if (editingHistory.past.length > 25) editingHistory.past.shift();
+    editingHistory.last = {hash:current, project:clone(project)};
+    editingHistory.future.length = 0;
+    updateHistory();
+  }
+
+  function bindHistory() {
+    editingHistory = undoStacks.get(active);
+    if (editingHistory) return;
+    editingHistory = {past:[],future:[],last:{hash:signature(working()),project:clone(working())}};
+    undoStacks.set(active,editingHistory);
+  }
+
+  function restoreHistory(from, to) {
+    recordHistory();
+    const entry = editingHistory[from].pop();
+    if (!entry) return;
+    restoringHistory = true;
+    editingHistory[to].push(editingHistory.last);
+    editingHistory.last = entry;
+    workspace.projects[active] = clone(entry.project);
+    loadEdition(working(),working().current);
+    restoringHistory = false;
+    if (projectDialog.open) paintProjects();
+    if (library.open) paintLibrary();
+    if (performance.open) paintPerformance();
+    updateHistory();
+    save();
+  }
+
+  checkpoint = recordHistory;
+  updateHistory = () => {
+    $('undo').disabled = !editingHistory?.past.length;
+    $('redo').disabled = !editingHistory?.future.length;
+  };
+  $('undo').onclick = () => restoreHistory('past','future');
+  $('redo').onclick = () => restoreHistory('future','past');
+
   async function save() {
     if (!ready) return false;
     clearTimeout(timer);
     const savedRevision = ++revision;
+    recordHistory();
     capture();
     try {
-      await storage(workspace);
+      const state = clone(workspace);
+      delete state.version;
+      const hash = signature(state);
+      const write = writeQueue.then(async () => {
+        if (hash === writtenSignature) return;
+        await storage(await deviceRecord(state));
+        writtenSignature = hash;
+      });
+      writeQueue = write.catch(() => {});
+      await write;
       if (revision === savedRevision) {
         recoveryStatus.textContent = 'Project and assets saved on this device.';
         pending = false;
       }
       return true;
-    } catch {
-      recoveryStatus.textContent = 'Device save failed. Download a complete backup before closing.';
+    } catch (error) {
+      recoveryStatus.textContent = error?.message?.startsWith('Another tab') ? error.message : 'Device save failed. Download a complete backup before closing.';
       return false;
     }
   }
@@ -141,6 +295,7 @@
   function queueSave() {
     if (!ready) return;
     pending = true;
+    $('undo').disabled = false;
     revision++;
     clearTimeout(timer);
     timer = setTimeout(save, 350);
@@ -183,7 +338,9 @@
     pauseTransport30();
     const state = project.editions[key];
     edition = key;
+    bindHistory();
     scenes = clone(state.scenes);
+    for (const scene of scenes) scene.duration = Math.round(scene.duration*30)/30;
     renditionSettings = clone(state.settings || {});
     mediaLibrary.splice(0, mediaLibrary.length, ...(project.library || []));
     libraryRecords = project.assets || [];
@@ -203,6 +360,7 @@
     history = [];
     future = [];
     generated33 = null;
+    auditioned = null;
     if (generatedURL33) URL.revokeObjectURL(generatedURL33);
     generatedURL33 = null;
     $('moeAudition').removeAttribute('src');
@@ -280,20 +438,22 @@
   }
 
   projectSelect.onchange = async () => {
-    capture();
+    recordHistory();
     active = projectSelect.value;
     loadEdition(working(), working().current);
     paintProjects();
     await save();
+    refreshMetricool();
   };
   editionSelect.onchange = async () => {
-    capture();
+    recordHistory();
     const next = editionSelect.value;
     const project = working();
     if (!project.editions[next]) project.editions[next] = clone(project.editions.master);
     loadEdition(project, next);
     paintProjects();
     await save();
+    refreshMetricool();
   };
   titleInput.onchange = () => {
     working().title = titleInput.value.trim().slice(0, 100) || 'Untitled production';
@@ -302,7 +462,7 @@
   };
   formatInput.onchange = () => { renditionSettings.format = formatInput.value; queueSave(); };
   projectDialog.append(button('New project', async () => {
-    capture();
+    recordHistory();
     active = crypto.randomUUID();
     workspace.projects[active] = {
       title:'Untitled production', current:'master', library:[], assets:[], voices:[],
@@ -316,6 +476,18 @@
       const granted = await navigator.storage?.persist?.();
       projectStatus.textContent = granted ? 'Persistent storage granted. Keep a portable backup.' : 'The browser did not grant persistent storage. Keep a portable backup.';
     } catch { projectStatus.textContent = 'Persistent storage is unavailable.'; }
+  }), button('Recover previous device save as a copy', async () => {
+    try {
+      const previous = await restoreDevice(await storage(undefined,'rc2-previous'));
+      const recovered = previous?.projects?.[active] || previous?.projects?.[previous.active];
+      if (!recovered) throw Error('No prior device save is available.');
+      recordHistory();
+      active = crypto.randomUUID();
+      workspace.projects[active] = {...recovered,title:recovered.title+' (recovered)'};
+      loadEdition(working(),working().current);
+      paintProjects();
+      projectStatus.textContent = await save() ? 'Previous save restored as a separate project.' : 'Recovered in memory. Export a backup.';
+    } catch (error) { projectStatus.textContent = error.message; }
   }), projectStatus);
 
   function isEmbeddedData(value) {
@@ -325,6 +497,9 @@
   function validateEdition(value) {
     if (!value || !Array.isArray(value.scenes) || !value.scenes.length || value.scenes.length > 200) throw Error('Invalid scene list.');
     for (const scene of value.scenes) {
+      if (scene?.layers != null && (!Array.isArray(scene.layers) || scene.layers.length > 20 ||
+          scene.layers.some(layer => !layer || !['image','text'].includes(layer.kind) ||
+            (layer.kind === 'image' && !isEmbeddedData(layer.media))))) throw Error('Invalid overlay layers in backup.');
       if (!Number.isFinite(scene?.duration) || scene.duration < .5 || scene.duration > 120 ||
           typeof scene.name !== 'string' || typeof scene.text !== 'string' ||
           (scene.media && !isEmbeddedData(scene.media))) throw Error('Invalid scene in backup.');
@@ -407,12 +582,138 @@
   fadeOverlay.className = 'studio-video-fade';
   $('visual').after(fadeOverlay);
   const sceneAt = () => scenes[selected];
+  const canvas = studioCompositor.canvas();
+  const visualLayers = document.createElement('div');
+  canvas.className = 'studio-caption-canvas';
+  visualLayers.className = 'studio-visual-layers';
+  fadeOverlay.after(visualLayers,canvas);
+  $('caption').classList.add('studio-caption-handle');
+  const layerControls = document.createElement('details');
+  layerControls.innerHTML = '<summary>Stacked layers</summary>';
+  inspector.append(layerControls);
+  const layerSelect = field(layerControls,'Layer',select({}));
+  const layerText = field(layerControls,'Layer text',input('text'));
+  const layerX = field(layerControls,'Layer X (%)',input('number'));
+  const layerY = field(layerControls,'Layer Y (%)',input('number'));
+  const layerWidth = field(layerControls,'Layer width (%)',input('number'));
+  const layerSize = field(layerControls,'Layer font size',input('number'));
+  const layerFile = field(layerControls,'Add image layer',input('file'));
+  layerFile.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  const selectedLayer = () => sceneAt().layers?.find(layer => layer.id === layerSelect.value);
+  let paintedScene, paintedText;
+
+  function paintLayers() {
+    const previous = layerSelect.value;
+    const layers = sceneAt().layers || [];
+    layerSelect.replaceChildren(...layers.map((layer,index) => new Option((index+1)+' · '+(layer.name || layer.text || 'Text'),layer.id)));
+    if (layers.some(layer => layer.id === previous)) layerSelect.value = previous;
+    const layer = selectedLayer();
+    layerText.value = layer?.text || '';
+    layerX.value = layer?.x ?? '';
+    layerY.value = layer?.y ?? '';
+    layerWidth.value = (layer?.width ?? layer?.textWidth) ?? '';
+    layerSize.value = layer?.fontSize ?? '';
+    layerText.disabled = layerSize.disabled = layer?.kind !== 'text';
+    layerX.disabled = layerY.disabled = layerWidth.disabled = !layer;
+    const images = layers.filter(item => item.kind === 'image').map(item => {
+      const image = new Image();
+      image.alt = '';
+      image.src = item.media;
+      image.style.left = item.x+'%';
+      image.style.top = item.y+'%';
+      image.style.width = item.width+'%';
+      return image;
+    });
+    visualLayers.replaceChildren(...images);
+    paintedScene = null;
+  }
+
+  function paintCaption(force = false) {
+    const scene = sceneAt();
+    const caption = autoCaption(t,scene.text);
+    if (force || paintedScene !== scene || paintedText !== caption) {
+      studioCompositor.paint(canvas,scene,caption);
+      paintedScene = scene;
+      paintedText = caption;
+    }
+  }
+
+  function addLayer(layer) {
+    const max = layer.kind === 'image' ? 8 : 12;
+    const layers = sceneAt().layers ||= [];
+    if (layers.filter(item => item.kind === layer.kind).length >= max) {
+      alert('This scene has reached its layer limit.');
+      return;
+    }
+    checkpoint();
+    layers.push({id:crypto.randomUUID(),x:50,y:50,...layer});
+    paintLayers();
+    layerSelect.value = layers.at(-1).id;
+    paintLayers();
+    paintCaption(true);
+    refreshUnified();
+    queueSave();
+  }
+
+  layerControls.append(button('Add text layer', () => addLayer({
+    kind:'text',text:'Text layer',fontSize:25,textWidth:75,textColor:'#ffffff',textWeight:800,align:'center',
+  })), button('Remove layer', () => {
+    const layer = selectedLayer();
+    if (!layer) return;
+    checkpoint();
+    sceneAt().layers = sceneAt().layers.filter(item => item !== layer);
+    paintLayers();
+    paintCaption(true);
+    refreshUnified();
+    queueSave();
+  }));
+  for (const direction of [-1,1]) layerControls.append(button(direction < 0 ? 'Move earlier' : 'Move later', () => {
+    const layers = sceneAt().layers || [];
+    const position = layers.indexOf(selectedLayer()), next = position + direction;
+    if (position < 0 || next < 0 || next >= layers.length) return;
+    checkpoint();
+    [layers[position],layers[next]] = [layers[next],layers[position]];
+    paintLayers();
+    paintCaption(true);
+    queueSave();
+  }));
+  layerSelect.onchange = paintLayers;
+  layerFile.onchange = async () => {
+    const file = layerFile.files[0];
+    layerFile.value = '';
+    if (!file) return;
+    const original = sceneAt();
+    try {
+      if (file.size > 16*1024*1024 || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw Error('Choose a PNG, JPEG, WebP or GIF under 16 MiB.');
+      await inspectMedia38(file,false);
+      const media = await encode45(file);
+      if (original !== sceneAt()) throw Error('The selected scene changed. Import into the target scene.');
+      addLayer({kind:'image',name:file.name,media,width:35});
+    } catch (error) { alert(error.message); }
+  };
+  for (const [control,key,min,max] of [[layerText,'text'],[layerX,'x',0,100],[layerY,'y',0,100],[layerWidth,'width',5,100],[layerSize,'fontSize',8,65]]) {
+    control.onchange = () => {
+      const layer = selectedLayer();
+      if (!layer) return;
+      checkpoint();
+      const property = key === 'width' && layer.kind === 'text' ? 'textWidth' : key;
+      layer[property] = key === 'text' ? control.value.slice(0,4000) : Math.min(max, Math.max(min, Number(control.value) || 0));
+      paintLayers();
+      paintCaption(true);
+      queueSave();
+    };
+  }
+  $('caption').addEventListener('pointermove', () => paintCaption(true));
+  $('riPreview').addEventListener('click', () => studioCompositor.paint(canvas,{...sceneAt(),y:65},autoCaption(t,sceneAt().text)));
+
   const stage = renderStage;
   renderStage = () => {
     stage();
     sourceStart.value = sceneAt().sourceStart || 0;
     sourceStart.disabled = sceneAt().mediaType !== 'video';
     fade.checked = Boolean(sceneAt().fade);
+    paintLayers();
+    paintCaption(true);
   };
   sourceStart.onchange = () => {
     checkpoint();
@@ -424,6 +725,8 @@
   const clock = updateClock;
   updateClock = () => {
     clock();
+    paintCaption();
+    if (playing) syncAudio();
     const scene = sceneAt();
     const length = Math.min(.3, scene.duration / 2);
     const local = t - startOf(selected);
@@ -448,9 +751,28 @@
     startControl.value = audioTracks[key].moeStart || 0;
     startControl.disabled = !audioFiles[key];
   };
+  const layerLane = document.createElement('div');
+  layerLane.className = 'unified-lane text-lane';
+  layerLane.setAttribute('aria-label','Stacked layers timeline');
+  textLane.after(layerLane);
   const drawTracks = refreshUnified;
   refreshUnified = () => {
     drawTracks();
+    layerLane.replaceChildren();
+    layerLane.hidden = !scenes.some(scene => scene.layers?.length);
+    scenes.forEach((scene,index) => {
+      if (!scene.layers?.length) return;
+      const clip = button(scene.layers.length+' layers',() => {
+        setSelected(index);
+        layerControls.open = true;
+        if (sheetMedia.matches) openSheet(inspector);
+        layerControls.scrollIntoView({block:'nearest'});
+      });
+      clip.className = 'unified-text';
+      clip.style.left = timeX(startOf(index))+'px';
+      clip.style.width = timeX(scene.duration)+'px';
+      layerLane.append(clip);
+    });
     for (const [key, parts] of Object.entries(unified)) {
       const audio = audioTracks[key];
       const start = audio.moeStart || 0;
@@ -471,7 +793,7 @@
 
   async function mediaRequest(action, data) {
     let response;
-    try { response = await fetch(endpoint('api/'+action), {method:'POST', body:data, signal:AbortSignal.timeout(290000)}); }
+    try { response = await timedFetch(endpoint('api/'+action), {method:'POST', body:data}, 290000); }
     catch { throw Error('Media service unreachable. Use the self-hosted Studio deployment.'); }
     if (!response.ok) {
       const details = await response.json().catch(() => ({}));
@@ -485,7 +807,16 @@
   inspectStatus.setAttribute('role','status');
   const inspectFile = field(inspectDialog, 'Inspect a local media file', input('file'));
   inspectFile.accept = 'image/*,audio/*,video/*';
-  inspectDialog.append(inspectStatus);
+  const renderedVideo = document.createElement('video');
+  renderedVideo.controls = renderedVideo.playsInline = true;
+  renderedVideo.style.width = 'min(100%,240px)';
+  renderedVideo.hidden = true;
+  const exportLink = document.createElement('a');
+  exportLink.textContent = 'Download verified MP4';
+  exportLink.hidden = true;
+  let exportedURL;
+  inspectDialog.append(inspectStatus,renderedVideo,exportLink);
+  inspectDialog.addEventListener('close',() => renderedVideo.pause());
   function showReport(value) {
     const available = data => data ?? 'Unavailable';
     const lines = [
@@ -494,6 +825,7 @@
       'Aspect ratio: '+available(value.aspect),
       'Duration: '+(value.duration == null ? 'Unavailable' : value.duration+' s'),
       'Frame rate: '+available(value.frameRate),
+      'Frames: '+available(value.frameCount),
       'Video / audio codec: '+available(value.videoCodec)+' / '+available(value.audioCodec),
       'Stream starts (video / audio): '+available(value.videoStart)+' / '+available(value.audioStart),
       'Peak: '+(value.peakDbfs == null ? 'Unavailable' : value.peakDbfs+' dBFS'+(value.peakDbfs >= -.1 ? ' · review possible clipping' : '')),
@@ -523,7 +855,11 @@
 
   const browserExport = $('export').onclick;
   $('export').onclick = async function () {
-    if (renditionSettings.format === 'browser') { browserExport.call(this); return; }
+    if (renditionSettings.format === 'browser') {
+      if (scenes.some(scene => scene.layers?.length)) { alert('Choose validated MP4 export to include stacked layers.'); return; }
+      browserExport.call(this);
+      return;
+    }
     if (!ready || this.disabled) return;
     this.disabled = true;
     this.textContent = 'Validating export…';
@@ -533,7 +869,8 @@
     const platform = edition;
     try {
       const data = new FormData(), audio = [], visual = new Map();
-      for (const scene of state.scenes) {
+      const visualItems = state.scenes.flatMap(scene => [scene,...(scene.layers || []).filter(layer => layer.kind === 'image')]);
+      for (const scene of visualItems) {
         if (!scene.media) continue;
         let key = visual.get(scene.media);
         if (!key) {
@@ -550,11 +887,19 @@
         audio.push({asset, volume:record.volume, mute:record.muted, start:record.start, track:key});
       }
       state.captions.offset += state.audio.narration?.start || 0;
-      data.append('manifest', JSON.stringify({scenes:state.scenes, audio, captions:state.captions}));
+      const captionRasters = await studioCompositor.exportCaptions(state,data);
+      data.append('manifest', JSON.stringify({scenes:state.scenes, audio, captions:state.captions, captionRasters}));
       const response = await mediaRequest('export', data);
       inspection = JSON.parse(response.headers.get('X-MOE-Inspection') || 'null');
       if (!inspection?.decoded) throw Error('Export verification report missing.');
-      download((name || 'moe-studio')+'-'+platform+'.mp4', await response.blob());
+      const file = await response.blob();
+      if (exportedURL) URL.revokeObjectURL(exportedURL);
+      exportedURL = URL.createObjectURL(file);
+      const filename = (name || 'moe-studio')+'-'+platform+'.mp4';
+      renderedVideo.src = exportLink.href = exportedURL;
+      renderedVideo.hidden = exportLink.hidden = false;
+      exportLink.download = filename;
+      download(filename,file);
       showReport(inspection);
       if (!inspectDialog.open) inspectDialog.showModal();
     } catch (error) { alert('Export failed: '+error.message); }
@@ -568,8 +913,45 @@
     'test-female':'Kokoro · sample female', 'test-male':'Kokoro · sample male',
   }).map(([key,label]) => new Option(label,key)));
   $('moeGenURL').placeholder = 'Optional authorized Kokoro service URL';
+  const officialClips = field(genPanel,'Approved MOE samples',select({}));
+  const officialStatus = document.createElement('p');
+  genPanel.append(officialStatus);
+  async function refreshCatalog() {
+    try {
+      const response = await timedFetch(endpoint('api/voices'),{},10000);
+      if (!response.ok) throw Error('Official voice catalog unavailable.');
+      const {voices} = await response.json();
+      const prior = voiceChoice.value;
+      for (const option of [...voiceChoice.options]) if (option.value.startsWith('official-')) option.remove();
+      officialClips.replaceChildren(new Option('Select a sample',''));
+      for (const voice of voices) {
+        if (voice.sample) officialClips.add(new Option(voice.label,voice.id));
+        if (voice.synthesis) voiceChoice.add(new Option(voice.label,voice.id));
+      }
+      if ([...voiceChoice.options].some(option => option.value === prior)) voiceChoice.value = prior;
+      officialStatus.textContent = voices.length ? '' : 'No approved MOE voices are mounted on this deployment.';
+      officialClips.disabled = !voices.some(item => item.sample);
+    } catch (error) { officialStatus.textContent = error.message; }
+  }
+  officialClips.onchange = async () => {
+    const key = officialClips.value;
+    if (!key || !ready) return;
+    const project = working();
+    try {
+      const response = await timedFetch(endpoint('api/voices/'+encodeURIComponent(key)+'/sample'),{},15000);
+      if (!response.ok) throw Error('Approved sample unavailable.');
+      const blob = await response.blob();
+      const file = new File([blob],key+'.wav',{type:'audio/wav'});
+      await validateAudio(file);
+      if (working() !== project) return;
+      audition({file,voice:key,recorded:true});
+      $('vsStatus').textContent = 'Approved recorded sample loaded.';
+    } catch (error) { $('vsStatus').textContent = error.message; }
+  };
+  let auditioned;
   function audition(entry) {
     if (!entry) return;
+    auditioned = entry;
     generated33 = entry.file;
     if (generatedURL33) URL.revokeObjectURL(generatedURL33);
     generatedURL33 = URL.createObjectURL(entry.file);
@@ -585,7 +967,7 @@
     if (entry) { $('vsScript').value = entry.script; audition(entry); }
   };
   const openVoice = openVS;
-  openVS = () => { openVoice(); refreshVoices(); };
+  openVS = () => { openVoice(); refreshVoices(); refreshCatalog(); };
   if (audioDock) audioDock.onclick = openVS;
   const mp3 = button('Download normalized MP3', async () => {
     if (!generated33) return;
@@ -611,13 +993,15 @@
     $('vsStatus').textContent = 'Generating narration…';
     try {
       let url = endpoint('api/voice/local');
-      if (voice.startsWith('test-')) {
+      if (voice.startsWith('official-')) {
+        url = endpoint('narration');
+      } else if (voice.startsWith('test-')) {
         url = $('moeGenURL').value ? new URL('/narration', $('moeGenURL').value) : endpoint('narration');
         if (url.origin !== location.origin && url.protocol !== 'https:' &&
             !(url.protocol === 'http:' && ['localhost','127.0.0.1'].includes(url.hostname))) throw Error('Use an HTTPS or local speech service.');
       }
-      const response = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({text:script,voice,speed}), signal:AbortSignal.timeout(120000)});
+      const response = await timedFetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({text:script,voice,speed})}, 120000);
       if (!response.ok) throw Error('Speech service returned HTTP '+response.status);
       const blob = await response.blob();
       const file = new File([blob],'moe-narration.wav',{type:'audio/wav'});
@@ -638,7 +1022,8 @@
     loadTrack('narration', {file:generated33, volume:1, start:Math.min(t,180)});
     working().compliance ||= {};
     working().compliance[edition] ||= {};
-    working().compliance[edition].disclosure = 'AI-generated narration inserted in Studio. Review the platform disclosure.';
+    if (auditioned?.recorded) working().compliance[edition].provenance = 'Approved recorded MOE sample: '+auditioned.voice;
+    else working().compliance[edition].disclosure = 'AI-generated narration inserted in Studio. Review the platform disclosure.';
     await save();
     vs.close();
   };
@@ -738,7 +1123,7 @@
       const measured = Object.entries(metrics).map(([key,label]) => label+': '+(record.metrics[key] ?? 'Unavailable'));
       return [record.date+' · '+record.source+' · '+record.publication,...measured,
         'Retention series: '+(record.retention?.map((v,i) => i+'s '+v+'%').join(', ') || 'Unavailable'),
-        'Traffic / source: '+(record.traffic || 'Unavailable')].join('\n');
+        'Traffic / source: '+(record.traffic || 'Unavailable')+(record.trafficSources ? ' · '+Object.entries(record.trafficSources).map(([key,value]) => key+' '+value).join(', ') : '')].join('\n');
     }).join('\n\n') || 'No recorded measurements for '+platforms[edition]+'.';
   }
   performance.append(button('Save measurement', async () => {
@@ -762,6 +1147,7 @@
     working().analytics[edition] ||= [];
     working().analytics[edition].push({date:date.value, source:source.selectedOptions[0].text,
       publication:publication.value, measured:date.value, metrics:measured, retention:series, traffic:traffic.value});
+    paintPerformance();
     const saved = await save();
     performanceStatus.textContent = saved ? 'Measurement saved.' : 'Measurement is in memory. Device save failed.';
     paintPerformance();
@@ -816,10 +1202,69 @@
     performanceStatus.textContent = await save() ? 'Metricool measurement attached.' : 'Device save failed.';
     paintPerformance();
   }));
+  const publicationLink = field(performance,'Publication URL for automatic Metricool refresh',input('url'));
+  const liveStatus = document.createElement('p');
+  const livePlatforms = ['fb','tt','ig'];
+  let refreshInProgress = false;
+  function canonicalLink(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:') return '';
+      return url.hostname.replace(/^www\./,'')+url.pathname.replace(/\/$/,'');
+    } catch { return ''; }
+  }
+
+  async function refreshMetricool() {
+    if (!ready || refreshInProgress || document.hidden) return;
+    const project = working(), key = edition;
+    const link = project.metricool?.[key];
+    if (!link || !livePlatforms.includes(key)) return;
+    refreshInProgress = true;
+    try {
+      const response = await timedFetch(endpoint('api/metricool/'+key),{},20000);
+      const payload = await response.json();
+      if (!response.ok) throw Error(payload.detail || 'Metricool refresh is unavailable.');
+      if (working() !== project || edition !== key || project.metricool?.[key] !== link) return;
+      const publication = payload.publications.find(post => canonicalLink(post.link) === canonicalLink(link));
+      if (!publication) throw Error('No matching post in the latest 90 days of Metricool data.');
+      project.analytics ||= {};
+      const records = project.analytics[key] ||= [];
+      const record = {date:payload.collected,source:'Metricool live',publication:'published',
+        metrics:publication.metrics,retention:[],traffic:publication.link,
+        trafficSources:publication.traffic};
+      const index = records.findIndex(item => item.source === record.source && item.date === record.date &&
+        canonicalLink(item.traffic) === canonicalLink(record.traffic));
+      if (index < 0) records.push(record);
+      else records[index] = record;
+      await save();
+      if (performance.open) paintPerformance();
+      liveStatus.textContent = 'Metricool refreshed. Unavailable fields are left blank.';
+    } catch (error) { liveStatus.textContent = error.message; }
+    finally { refreshInProgress = false; }
+  }
+
+  performance.append(button('Link and refresh', async () => {
+    const value = publicationLink.value.trim();
+    if (!livePlatforms.includes(edition) || (value && !canonicalLink(value))) {
+      liveStatus.textContent = 'Select Facebook, Instagram or TikTok and enter its HTTPS publication URL.';
+      return;
+    }
+    working().metricool ||= {};
+    if (value) working().metricool[edition] = value;
+    else delete working().metricool[edition];
+    await save();
+    if (value) await refreshMetricool();
+    else liveStatus.textContent = 'Automatic refresh disabled for this edition.';
+  }),liveStatus);
+  setInterval(refreshMetricool,15*60*1000);
+  document.addEventListener('visibilitychange',() => { if (!document.hidden) refreshMetricool(); });
   menu39.append(button('Performance', () => {
     if (!ready) return;
     importedRecords.length = 0;
     metricoolRows.replaceChildren();
+    publicationLink.value = working().metricool?.[edition] || '';
+    liveStatus.textContent = '';
+    refreshMetricool();
     performanceStatus.textContent = '';
     date.value = new Date().toISOString().slice(0,10);
     for (const element of [...Object.values(metricInputs), traffic, retention]) element.value = '';
@@ -872,7 +1317,17 @@
     const legacyProject = motionStore().catch(() => null);
     const legacyTracks = Promise.all(tracks.map(async key => [key, await legacyAudioStore(key).catch(() => null)]));
     let recovered;
-    try { recovered = await storage(); } catch { recoveryStatus.textContent = 'Device storage unavailable.'; }
+    try {
+      const current = await storage();
+      diskVersion = current?.version || 0;
+      try {
+        recovered = await restoreDevice(current || await storage(undefined,'library'));
+      } catch {
+        preservePrior = Boolean(current);
+        recovered = await restoreDevice(await storage(undefined,'rc2-previous'));
+        if (recovered) report.textContent = 'The previous readable device save was recovered.';
+      }
+    } catch { recoveryStatus.textContent = 'Device storage unavailable.'; }
     const [old, oldAudio] = await Promise.all([legacyProject,legacyTracks]);
     if (recovered?.active && recovered.projects?.[recovered.active]) {
       workspace = recovered;
@@ -888,7 +1343,8 @@
     loadEdition(working(), working().current);
     ready = true;
     await save();
-    buildMark.textContent = '0.46 RC';
+    refreshMetricool();
+    buildMark.textContent = '0.46 RC2';
     document.querySelector('.logo').title = 'MOE Studio 0.46 release candidate';
   };
   boot().catch(error => { recoveryStatus.textContent = 'Project recovery failed: '+error.message; });
