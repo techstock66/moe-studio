@@ -2,7 +2,7 @@
   "name": "MOE Studio \u2014 Video Editor",
   "short_name": "MOE Studio",
   "description": "MOE Studio video editor for iPhone and desktop",
-  "start_url": "./",
+  "start_url": "./preview/retention.html",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0b0d13",
