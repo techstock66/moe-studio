@@ -3,3 +3,5 @@ uvicorn
 kokoro>=0.9.4,<1
 numpy
 soundfile
+
+python-multipart

@@ -13,3 +13,5 @@ Direct backend dependencies declared in backend/requirements.txt:
 | SoundFile | unpinned | Verify resolved version and bundled native libraries |
 
 Before commercial distribution: lock dependencies, generate a full software bill of materials, collect required notices, review transitive and native dependencies, verify media and voice permissions, and document any restrictions. No entry in this register constitutes clearance.
+
+Additional RC dependencies and runtime components include python-multipart, FFmpeg and FFprobe, configured FFmpeg codecs and filters, Flite voice data, and the caption font. Review the actual deployed distribution and licenses for each. Playwright is used for release QA.
