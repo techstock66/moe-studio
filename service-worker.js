@@ -1,4 +1,4 @@
-const CACHE = 'moe-studio-pwa-v4';
+const CACHE = 'moe-studio-pwa-v5';
 const assets = [
   './', './index.html', './preview/retention.html', './preview/studio.js', './preview/compositor.js',
   './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
