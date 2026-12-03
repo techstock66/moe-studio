@@ -697,4 +697,14 @@ $('motionPreview43').onclick=()=>{pauseTransport30();animation43?.cancel();anima
 $('motionApply43').onclick=()=>{animation43?.cancel();animation43=null;pauseTransport30();checkpoint();scenes[selected].motion43={mode:$('motionMode43').value,intensity:Number($('motionAmount43').value)};render();$('motionStatus43').textContent='Applied to '+scenes[selected].name+'; undo available.'};
 $('motionUndo43').onclick=()=>{animation43?.cancel();animation43=null;$('undo').click()};
 buildMark.textContent='0.43';document.querySelector('.logo').title='MOE Studio V0.43 cinematic motion';
+
+/* V0.44 production workflow safeguards */
+const tail44=document.createElement('style');tail44.textContent='@media(max-width:900px){.time-scroll::after{flex-basis:calc(100% - var(--seek-pad,0px))!important}}';document.head.append(tail44);
+function captionReview44(list){return list.flatMap((scene,i)=>{const issues=[];if(scene.text&&Number(scene.duration)>4)issues.push('Long caption hold; review pacing');if(scene.text&&(Number(scene.y)>70||Number(scene.y)<10))issues.push('Caption center outside suggested safe range');return issues.map(issue=>({scene:i+1,issue}))})}
+if(captionReview44([{text:'test',duration:5,y:80}]).length!==2||captionReview44([{text:'test',duration:2,y:65}]).length!==0)throw Error('Caption diagnostic test failed');
+const review44=document.createElement('section');review44.className='ri';review44.innerHTML='<h3>Caption timing review</h3><button id="captionCheck44">Inspect caption holds and placement</button><div id="captionResults44" role="status"></div><p>Scene-based estimates only; actual text clipping and platform overlays require visual review.</p>';safe.append(review44);
+$('captionCheck44').onclick=()=>{const rows=captionReview44(scenes);$('captionResults44').replaceChildren(...(rows.length?rows.map(r=>'Scene '+r.scene+': '+r.issue):['No flagged scene holds or caption centers.']).map(x=>{const p=document.createElement('p');p.textContent=x;return p}))};
+const checkpoint44=$('riHookCheck').onclick;
+$('riHookCheck').onclick=()=>{checkpoint44();const m=scenes[0]?.motion43;if(m&&m.mode!=='off')$('riHookResult').textContent+=' Opening has configured '+m.mode+' motion at '+m.intensity+'% intensity; visual impact still requires review.'};
+buildMark.textContent='0.44';document.querySelector('.logo').title='MOE Studio V0.44 production diagnostics';
 </script></body></html>
