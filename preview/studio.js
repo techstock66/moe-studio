@@ -28,6 +28,17 @@
   }
 
   function field(parent, label, input) {
+    if (input.type === 'file') {
+      const group = document.createElement('div');
+      group.className = 'studio-file-field';
+      input.id ||= 'studio-file-'+crypto.randomUUID();
+      const caption = document.createElement('label');
+      caption.htmlFor = input.id;
+      caption.textContent = label;
+      group.append(caption,input);
+      parent.append(group);
+      return input;
+    }
     const container = document.createElement('label');
     container.append(label, input);
     parent.append(container);
@@ -53,7 +64,11 @@
     const heading = document.createElement('h2');
     heading.textContent = title;
     const header = document.createElement('header');
-    header.append(heading, button('Close', () => element.close()));
+    heading.id = 'studio-dialog-'+crypto.randomUUID();
+    element.setAttribute('aria-labelledby', heading.id);
+    const close = button('Close', () => element.close());
+    close.autofocus = true;
+    header.append(heading,close);
     element.append(header);
     document.body.append(element);
     return element;
@@ -79,6 +94,34 @@
     .studio-visual-layers img { position:absolute; transform:translate(-50%,-50%); height:auto }
     .studio-caption-handle { color:transparent!important; text-shadow:none!important }
     @media(max-height:480px) { .studio-dialog { max-height:92vh } }
+    .studio-file-field input[type=file] { display:block; width:100%; min-height:44px; font-size:16px }
+    .studio-file-field input::file-selector-button { min-height:32px; margin-right:.5rem }
+    .studio-track-picker { position:relative; display:block; width:max-content; min-width:44px; height:100%;
+      cursor:pointer; touch-action:manipulation }
+    .studio-track-picker[hidden], .pro-rail button[hidden], #mixReplace[hidden] { display:none!important }
+    .studio-track-picker input { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0;
+      opacity:.01; cursor:pointer; z-index:1 }
+    .studio-track-picker:focus-within { outline:2px solid #cdb477; outline-offset:-2px }
+    .studio-track-picker svg,.studio-track-picker span { pointer-events:none }
+    .studio-picker-button { position:relative; display:inline-flex; align-items:center; justify-content:center;
+      min-height:40px; padding:7px 10px; border:1px solid #65583f; border-radius:8px; color:inherit;
+      background:#28241d; font-size:13px; cursor:pointer }
+    .studio-picker-button input { position:absolute; inset:0; width:100%; height:100%; padding:0; margin:0;
+      opacity:.01; cursor:pointer }
+    .studio-picker-button:focus-within { outline:2px solid #cdb477 }
+    .pro-rail .studio-track-picker { position:absolute; left:2px; width:44px; height:38px; min-height:38px;
+      pointer-events:auto; display:grid; place-items:center; border-radius:5px; background:#262626; color:#aaa }
+    .pro-rail button { left:2px; width:44px; height:38px; touch-action:manipulation }
+    .seek-shell .unified-add { display:grid; place-items:center; color:#aaa; padding:0 }
+    .studio-frame-step { min-height:38px; touch-action:manipulation }
+    .studio-timeline-status { font-size:11px; color:#d0b477; margin:0; min-height:0 }
+    .studio-timeline-status:empty { display:none }
+    @media(max-width:900px), (max-width:1100px) and (max-height:520px) {
+      body.app-shell:not(.clean-preview)>.timeline { overflow-y:auto!important; overscroll-behavior-y:contain }
+      body.app-shell .seek-shell .unified-lane:not(.text-lane) { height:40px!important }
+      body.app-shell .seek-shell .center-needle { left:calc(48px + var(--moe-anchor, 54px))!important }
+      body.app-shell .time-scroll, body.app-shell .time-scroll .clip { touch-action:pan-x pan-y }
+    }
     .studio-video-fade { position:absolute; inset:0; background:black; z-index:2; pointer-events:none }
   `;
   document.head.append(style);
@@ -382,28 +425,92 @@
   document.addEventListener('change', queueSave);
   document.addEventListener('pointerup', queueSave);
   document.addEventListener('visibilitychange', () => { if (document.hidden && pending) save(); });
+  function keyboardControls(elements) {
+    for (const element of elements) {
+      if (element.getAttribute('role') === 'button') continue;
+      element.setAttribute('role','button');
+      element.tabIndex = 0;
+      element.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        element.click();
+      };
+    }
+  }
+
   const previousRender = render;
-  render = () => { previousRender(); queueSave(); };
+  render = () => {
+    previousRender();
+    keyboardControls(document.querySelectorAll('#scenes .scene,#clips .clip,.unified-clip,.unified-text:not(button)'));
+    queueSave();
+  };
   $('save').onclick = () => save();
-  for (const key of tracks) {
-    const player = audioTracks[key];
-    player.addEventListener('volumechange', queueSave);
-    $(key+'File').onchange = async event => {
+  const timelineStatus = document.createElement('p');
+  timelineStatus.className = 'studio-timeline-status';
+  timelineStatus.setAttribute('role','status');
+  seekShell.after(timelineStatus);
+  const nativeTrackControls = {};
+  function putFileAtButton(trigger, picker, replacementLabel = trigger.textContent.trim()) {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'studio-picker-button';
+    wrapper.textContent = replacementLabel;
+    trigger.replaceWith(wrapper);
+    picker.hidden = false;
+    picker.setAttribute('aria-label',replacementLabel);
+    wrapper.append(picker);
+  }
+
+  function nativeTrackPicker(key, label, icon) {
+    const box = document.createElement('div');
+    box.className = 'studio-track-picker';
+    const picker = input('file');
+    picker.accept = 'audio/*';
+    picker.setAttribute('aria-label',label);
+    picker.onchange = importTrack(key);
+    box.append(icon,picker);
+    return box;
+  }
+
+  function importTrack(key) {
+    return async event => {
       const file = event.target.files?.[0];
       event.target.value = '';
       if (!file || !ready) return;
       const original = working();
       const originalEdition = edition;
+      timelineStatus.textContent = 'Reading '+file.name+'…';
       try {
         await validateAudio(file);
         if (working() !== original || originalEdition !== edition) throw Error('The active edition changed. Import again in the target edition.');
         loadTrack(key, {...snapshot().audio[key], file});
         libraryRecords.push({id:crypto.randomUUID(), name:file.name, category:trackLabels[key], file});
-        await save();
+        const saved = await save();
+        timelineStatus.textContent = saved ? trackLabels[key]+' imported: '+file.name : trackLabels[key]+' loaded. Export a backup to keep it.';
       } catch (error) {
-        $(key+'Status').textContent = error.message;
+        timelineStatus.textContent = error.message;
+        const mixerStatus = $('studio-mixer-status');
+        if (mixerStatus && mixKey === key) mixerStatus.textContent = error.message;
       }
     };
+  }
+
+  for (const key of tracks) {
+    const player = audioTracks[key];
+    player.addEventListener('volumechange', queueSave);
+    $(key+'File').onchange = importTrack(key);
+    const lane = unified[key];
+    const icon = document.createElement('span');
+    icon.textContent = '+';
+    const add = nativeTrackPicker(key,'Add '+trackLabels[key].toLowerCase(),icon);
+    add.classList.add('unified-add');
+    lane.add.replaceWith(add);
+    lane.add = add;
+    const railButton = railItems.find(([,target]) => target === lane.lane)[0];
+    const railPicker = nativeTrackPicker(key,'Import '+trackLabels[key].toLowerCase()+' from track icon',
+      railButton.firstElementChild.cloneNode(true));
+    railButton.after(railPicker);
+    railItems.push([railPicker,lane.lane]);
+    nativeTrackControls[key] = {railButton,railPicker};
     player.addEventListener('emptied', queueSave);
   }
 
@@ -572,6 +679,22 @@
   };
 
   // Editing controls share the existing transport and scene undo history.
+  putFileAtButton($('load'),$('projectFile'));
+  const motionPicker = input('file');
+  motionPicker.accept = 'video/*';
+  motionPicker.onchange = event => $('media').onchange(event);
+  putFileAtButton($('motionImport'),motionPicker);
+  $('projectFile').addEventListener('change',() => { projectPopover.open = false; });
+  putFileAtButton($('autoImport'),$('autoFile'));
+  const narrationPicker = input('file');
+  narrationPicker.accept = 'audio/*';
+  putFileAtButton($('vsImport'),narrationPicker);
+  narrationPicker.onchange = async event => {
+    if (!event.target.files.length) return;
+    await importTrack('narration')(event);
+    $('vsStatus').textContent = timelineStatus.textContent;
+  };
+
   const inspector = document.querySelector('.right');
   const sourceStart = field(inspector, 'Video source start (seconds)', input('number'));
   sourceStart.min = 0;
@@ -733,6 +856,24 @@
     fadeOverlay.style.opacity = scene.fade ? Math.max(0, Math.min(1, 1 - Math.min(local, scene.duration-local) / length)) : 0;
   };
 
+  const mixerPicker = field(mixer,'Choose replacement audio',input('file'));
+  mixerPicker.accept = 'audio/*';
+  mixerPicker.onchange = event => importTrack(mixKey)(event);
+  $('mixReplace').hidden = true;
+  const mixerStatus = document.createElement('p');
+  mixerStatus.id = 'studio-mixer-status';
+  mixerStatus.setAttribute('role','status');
+  mixer.append(mixerStatus);
+  $('mixRemove').onclick = async () => {
+    const key = mixKey;
+    if (!audioFiles[key] || !confirm('Remove '+trackLabels[key].toLowerCase()+' audio?')) return;
+    checkpoint();
+    loadTrack(key,null);
+    timelineStatus.textContent = trackLabels[key]+' removed from the timeline.';
+    if (activeSheet === mixer) closeSheet();
+    else mixer.hidden = true;
+    await save();
+  };
   const startControl = field(mixer, 'Start time (seconds)', input('number'));
   startControl.className = 'studio-position';
   startControl.min = 0;
@@ -748,6 +889,8 @@
   showMixer = key => {
     previousMixer(key);
     $('mixTitle').textContent = trackLabels[key];
+    mixerStatus.textContent = '';
+    $('mixRemove').disabled = !audioFiles[key];
     startControl.value = audioTracks[key].moeStart || 0;
     startControl.disabled = !audioFiles[key];
   };
@@ -758,6 +901,13 @@
   const drawTracks = refreshUnified;
   refreshUnified = () => {
     drawTracks();
+    for (const key of tracks) {
+      const hasAudio = Boolean(audioTracks[key].datasetUrl);
+      const {railButton,railPicker} = nativeTrackControls[key];
+      railButton.hidden = !hasAudio;
+      railPicker.hidden = hasAudio;
+    }
+    alignRail();
     layerLane.replaceChildren();
     layerLane.hidden = !scenes.some(scene => scene.layers?.length);
     scenes.forEach((scene,index) => {
@@ -778,15 +928,65 @@
       const start = audio.moeStart || 0;
       const length = Math.max(0, Math.min(total()-start, audio.duration || 0));
       parts.clip.style.left = timeX(start)+'px';
-      parts.clip.style.width = timeX(length)+'px';
+      parts.clip.style.width = Math.max(0,timeX(start+length)-timeX(start))+'px';
     }
   };
 
+  function goToTime(seconds) {
+    pauseTransport30();
+    manualScrub = false;
+    clearTimeout(scrubEnd);
+    if (scrubFrame) cancelAnimationFrame(scrubFrame);
+    scrubFrame = 0;
+    seekAt(seconds);
+    placeScroll();
+  }
+  const previousSelect = setSelected;
+  setSelected = (index, seek = true) => {
+    if (seek) {
+      pauseTransport30();
+      manualScrub = false;
+      clearTimeout(scrubEnd);
+      if (scrubFrame) cancelAnimationFrame(scrubFrame);
+      scrubFrame = 0;
+    }
+    previousSelect(index,seek);
+    if (seek) syncMotionFrame(true);
+  };
+  const previousClock = updateClock;
+  updateClock = () => {
+    previousClock();
+    const frame = Math.round(t*30);
+    const seconds = Math.floor(frame/30);
+    const timecode = Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+':'+String(frame%30).padStart(2,'0');
+    const clock = $('clock');
+    clock.textContent = timecode+' / '+total().toFixed(2)+'s';
+    clock.title = 'Minutes, seconds and frames at 30 fps';
+  };
+  $('reset').onclick = () => goToTime(0);
+  const ruler = $('ruler');
+  ruler.onclick = event => goToTime(xTime(event.clientX-ruler.getBoundingClientRect().left));
+  for (const [index,phase] of [...phases.children].entries()) phase.onclick = () => {
+    closeSheet();
+    goToTime(index);
+  };
+  const directPanel = (target) => {
+    if (sheetMedia.matches && $('mobilePanelHost')) {
+      if (activeSheet !== target) openSheet(target);
+    } else {
+      target.hidden = false;
+      target.scrollIntoView({block:'nearest'});
+    }
+  };
+  railItems.find(([,target]) => target === $('clips'))[0].onclick = () => directPanel(sheetEntries[0][0]);
+  railItems.find(([,target]) => target === textLane)[0].onclick = () => directPanel(sheetEntries[1][0]);
+
   for (const direction of [-1, 1]) {
     const step = button(direction < 0 ? '‹ Frame' : 'Frame ›', () => {
-      pauseTransport30();
-      seekAt((Math.round(t * 30) + direction) / 30);
+      goToTime((Math.round(t * 30) + direction) / 30);
     });
+    step.className = 'studio-frame-step';
+    step.setAttribute('aria-label',direction < 0 ? 'Previous frame' : 'Next frame');
     step.title = 'Step on the 30 fps output timeline';
     document.querySelector('.playbar').append(step);
   }
@@ -1035,8 +1235,16 @@
     'Logo':'MOE logo','Cover':'Cover','Evidence':'Supporting evidence','Template':'Production template',
   }));
   const assetInput = field(library,'Import a file',input('file'));
+  const assetAccept = {
+    'Original footage':'video/*,image/*','Character reference':'image/*','MOE Girl reference':'image/*',
+    Narration:'audio/*',Music:'audio/*','Sound effects':'audio/*',Logo:'image/*',Cover:'image/*',
+  };
+  function setAssetAccept() { assetInput.accept = assetAccept[category.value] || ''; }
+  category.onchange = setAssetAccept;
+  setAssetAccept();
   const assetList = document.createElement('div');
   const libraryStatus = document.createElement('p');
+  libraryStatus.setAttribute('role','status');
   library.append(libraryStatus, assetList);
   function paintLibrary() {
     assetList.replaceChildren();
@@ -1084,12 +1292,13 @@
     if (!file.size || file.size > 128 * 1024 * 1024) { libraryStatus.textContent = 'Choose a file between 1 byte and 128 MiB.'; return; }
     libraryRecords.push({id:crypto.randomUUID(), category:category.value, name:file.name, file});
     paintLibrary();
-    await save();
+    libraryStatus.textContent = await save() ? file.name+' added to the library.' : file.name+' loaded. Export a backup to keep it.';
   };
   const openLibrary = () => {
     if (!ready) return;
+    setAssetAccept();
     paintLibrary();
-    library.showModal();
+    if (!library.open) library.showModal();
   };
   menu39.append(button('Asset library',openLibrary));
   genPanel.append(button('Manage MOE Girl references', () => {
@@ -1344,7 +1553,7 @@
     ready = true;
     await save();
     refreshMetricool();
-    buildMark.textContent = '0.46 RC2';
+    buildMark.textContent = '0.46 RC3';
     document.querySelector('.logo').title = 'MOE Studio 0.46 release candidate';
   };
   boot().catch(error => { recoveryStatus.textContent = 'Project recovery failed: '+error.message; });

@@ -54,3 +54,5 @@ MOE_URL=http://127.0.0.1:8000 node tests/workspace.cjs
 Set `MOE_CHROMIUM` to an installed Chromium executable when appropriate. Set `MOE_METRICOOL_REPORT` to a local connector report to include the report-import check. See [release notes and completion matrix](docs/RELEASE_0.46.md) and [commercial release gates](docs/RELEASE_GATES.md).
 
 See [RC2 acceptance, deployment configuration, and test results](docs/RELEASE_RC2.md). The original [RC1 matrix](docs/RELEASE_0.46.md) is retained as a release record.
+
+See the [RC3 interaction audit and physical iPhone checklist](docs/RELEASE_RC3.md) for touch controls and native file selection.
