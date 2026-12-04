@@ -1,6 +1,6 @@
-const CACHE = 'moe-studio-pwa-v6';
+const CACHE = 'moe-studio-pwa-v7';
 const assets = [
-  './', './index.html', './preview/retention.html', './preview/studio.js', './preview/compositor.js', './preview/presets.js',
+  './', './index.html', './preview/retention.html', './preview/studio.js', './preview/compositor.js', './preview/presets.js', './preview/DejaVuSans.ttf',
   './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 const cacheable = new Set(assets.map(asset => new URL(asset,self.registration.scope).href));

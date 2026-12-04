@@ -3,10 +3,10 @@ const studioPresets = (() => {
   const names = ['caption','motion','audio','ending','export'];
   const numeric = {
     size:[12,260], top:[0,1920], height:[30,1920], x:[0,1080], enter:[0,30], exit:[0,30],
-    reveal:[0,30], strokeWidth:[0,20], spacing:[0,30], lufs:[-70,0], peak:[-30,0], duration:[.5,30],
+    reveal:[0,30], strokeWidth:[0,20], spacing:[0,30], originOffset:[-1920,1920], lufs:[-70,0], peak:[-30,0], duration:[.5,30],
   };
   const fields = {
-    caption:['font','size','color','emphasis','outline','strokeWidth','align','top','height','x','enter','exit','spacing','reveal'],
+    caption:['font','size','color','emphasis','outline','strokeWidth','align','top','height','x','enter','exit','spacing','reveal','originOffset'],
     motion:['beats','provenance'], audio:['lufs','peak'], ending:['duration'], export:['profile'],
   };
   function fail() { throw Error('Invalid preset schema or module settings.'); }

@@ -29,7 +29,7 @@ def editor():
 def static_asset(asset: str):
     allowed = {
         "index.html", "legacy.html", "preview/index.html", "preview/retention.html",
-        "preview/studio.js", "preview/presets.js", "preview/DejaVuSans.woff2", "preview/compositor.js", "manifest.webmanifest", "service-worker.js",
+        "preview/studio.js", "preview/presets.js", "preview/DejaVuSans.ttf", "preview/compositor.js", "manifest.webmanifest", "service-worker.js",
         "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
     }
     if asset not in allowed:

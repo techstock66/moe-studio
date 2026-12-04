@@ -696,6 +696,104 @@
   };
 
   const inspector = document.querySelector('.right');
+  const captionEditor = document.createElement('details');
+  captionEditor.innerHTML = '<summary>Caption styling and emphasis</summary>';
+  inspector.append(captionEditor);
+  const wordList = document.createElement('div');
+  const captionDiagnostics = document.createElement('p');
+  const captionTop = field(captionEditor,'Overlay top (1080 × 1920 pixels)',input('number'));
+  const drawOrigin = field(captionEditor,'Optional text drawing origin Y (pixels)',input('number'));
+  const captionSpacing = field(captionEditor,'Line spacing adjustment (pixels)',input('number'));
+  const captionEnter = field(captionEditor,'Entrance frames',input('number'));
+  const captionExit = field(captionEditor,'Exit frames',input('number'));
+  captionEditor.append(wordList,captionDiagnostics);
+  let paintedWordKey;
+  function updateCaptionEditor() {
+    if (!captionEditor.open) return;
+    const scene = sceneAt(), style = scene.captionStyle || {};
+    const top = scene.y*19.2-(style.height ?? 115)/2;
+    captionTop.value = Math.round(top*100)/100;
+    drawOrigin.value = Number.isFinite(style.originOffset) ? Math.round(top+style.originOffset) : '';
+    captionSpacing.value = style.spacing || 0;
+    captionEnter.value = style.enter || 0;
+    captionExit.value = style.exit || 0;
+    const words = scene.text.trim().split(/\s+/).filter(Boolean);
+    const key = JSON.stringify([scene.id,words,scene.goldWords,scene.goldOnsets,style.reveal]);
+    if (key !== paintedWordKey) {
+      paintedWordKey = key;
+      wordList.replaceChildren();
+      words.forEach((word,index) => {
+        const active = scene.goldWords?.includes(index) || false;
+        const control = button(word,() => {
+          checkpoint();
+          scene.captionStyle ||= {};
+          const selectedWords = new Set(scene.goldWords || []);
+          if (active) selectedWords.delete(index);
+          else selectedWords.add(index);
+          scene.goldWords = [...selectedWords];
+          updateCaptionEditor();
+          paintCaption(true);
+          queueSave();
+        });
+        control.setAttribute('aria-pressed',String(active));
+        if (active) control.style.color = '#D9B66B';
+        wordList.append(control);
+        if (active && style.reveal) {
+          const onset = field(wordList,'“'+word+'” onset in scene (seconds)',input('number'));
+          onset.step = '0.033333333';
+          onset.value = Number.isFinite(scene.goldOnsets?.[index]) ? (scene.goldOnsets[index]/30).toFixed(3) : '';
+          onset.onchange = () => {
+            checkpoint();
+            scene.goldOnsets ||= {};
+            if (!onset.value) delete scene.goldOnsets[index];
+            else scene.goldOnsets[index] = Math.max(0,Math.min(Math.round(scene.duration*30)-1,Math.round(Number(onset.value)*30)));
+            paintCaption(true);
+            queueSave();
+          };
+        }
+      });
+    }
+  }
+  captionEditor.ontoggle = () => { paintedWordKey = null; updateCaptionEditor(); };
+  for (const [control,key,low,high] of [[captionSpacing,'spacing',0,30],[captionEnter,'enter',0,30],[captionExit,'exit',0,30]]) {
+    control.onchange = () => {
+      checkpoint();
+      (sceneAt().captionStyle ||= {})[key] = Math.max(low,Math.min(high,Math.round(Number(control.value)||0)));
+      render();
+    };
+  }
+  captionTop.onchange = () => {
+    checkpoint();
+    const scene = sceneAt();
+    const top = Math.max(0,Math.min(1920,Number(captionTop.value)||0));
+    scene.y = (top+((scene.captionStyle ||= {}).height ?? 115)/2)/19.2;
+    render();
+  };
+  drawOrigin.onchange = () => {
+    checkpoint();
+    const style = sceneAt().captionStyle ||= {};
+    if (!drawOrigin.value) delete style.originOffset;
+    else style.originOffset = Math.max(0,Math.min(1920,Number(drawOrigin.value)||0))-(sceneAt().y*19.2-(style.height ?? 115)/2);
+    render();
+  };
+  captionEditor.append(button('Check caption bounds', async () => {
+    try {
+      const scene = sceneAt();
+      if (scene.captionStyle?.font === 'dejavu') await studioCompositor.loadFont();
+      const bounds = studioCompositor.paint(canvas,scene,autoCaption(t,scene.text),Math.max(0,Math.floor((t-startOf(selected))*30)));
+      if (!bounds) { captionDiagnostics.textContent = 'Apply a caption style and enter text to check its bounds.'; return; }
+      const clipped = bounds.left<0 || bounds.right>1080 || bounds.top<0 || bounds.bottom>1920;
+      const safeBottom = $('riGuide').value === 'off' ? 1920 : 1920*(1-Number($('riBottom').value)/100);
+      captionDiagnostics.textContent = clipped ? 'Caption extends beyond the output canvas.' :
+        bounds.bottom>safeBottom ? 'Caption crosses the active platform guide.' : 'Caption fits the canvas and active guide.';
+    } catch { captionDiagnostics.textContent = 'DejaVu Sans could not be loaded.'; }
+  }));
+  $('add').addEventListener('click',() => {
+    if (!renditionSettings.captionStyle) return;
+    applyCaptionModule(sceneAt(),renditionSettings.captionStyle);
+    render();
+  });
+
   const sourceStart = field(inspector, 'Video source start (seconds)', input('number'));
   sourceStart.min = 0;
   sourceStart.max = 36000;
@@ -723,7 +821,7 @@
   const layerFile = field(layerControls,'Add image layer',input('file'));
   layerFile.accept = 'image/png,image/jpeg,image/webp,image/gif';
   const selectedLayer = () => sceneAt().layers?.find(layer => layer.id === layerSelect.value);
-  let paintedScene, paintedText;
+  let paintedScene, paintedText, paintedFrame;
 
   function paintLayers() {
     const previous = layerSelect.value;
@@ -754,10 +852,12 @@
   function paintCaption(force = false) {
     const scene = sceneAt();
     const caption = autoCaption(t,scene.text);
-    if (force || paintedScene !== scene || paintedText !== caption) {
-      studioCompositor.paint(canvas,scene,caption);
+    const frame = Math.max(0,Math.floor((t-startOf(selected))*30+1e-6));
+    if (force || paintedScene !== scene || paintedText !== caption || (scene.captionStyle && paintedFrame !== frame)) {
+      studioCompositor.paint(canvas,scene,caption,frame);
       paintedScene = scene;
       paintedText = caption;
+      paintedFrame = frame;
     }
   }
 
@@ -836,6 +936,7 @@
     sourceStart.disabled = sceneAt().mediaType !== 'video';
     fade.checked = Boolean(sceneAt().fade);
     paintLayers();
+    updateCaptionEditor();
     paintCaption(true);
   };
   sourceStart.onchange = () => {
@@ -1575,11 +1676,15 @@
     scene.camera = {...clone(beat),provenance:values.provenance || 'Custom preset'};
   }
 
-  function previewPreset() {
+  async function previewPreset() {
     const preset = chosenPreset(), modules = checkedModules();
     if (!preset || !modules.length) { presetStatus.textContent = 'Choose a preset and at least one module.'; return; }
     const scene = clone(sceneAt());
     if (modules.includes('caption')) applyCaptionModule(scene,preset.modules.caption);
+    if (scene.captionStyle?.font === 'dejavu') {
+      try { await studioCompositor.loadFont(); }
+      catch { presetStatus.textContent = 'Cannot preview: DejaVu Sans is unavailable.'; return; }
+    }
     presetPreview.style.backgroundColor = scene.bg;
     studioCompositor.paint(presetPreview,scene,scene.text || 'Caption preview');
     presetPreview.hidden = false;
@@ -1720,6 +1825,9 @@
         library:old?.library || mediaLibrary.slice(), assets:[], voices:[], editions:{master:initial}}}};
     }
     loadEdition(working(), working().current);
+    studioCompositor.loadFont().then(() => paintCaption(true)).catch(() => {
+      report.textContent = 'DejaVu Sans is unavailable. Styled captions require the bundled font.';
+    });
     ready = true;
     await save();
     refreshMetricool();
