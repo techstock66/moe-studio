@@ -56,6 +56,8 @@ def inspect(path):
         "width": video.get("width"), "height": video.get("height"),
         "aspect": video.get("display_aspect_ratio"), "frameRate": video.get("avg_frame_rate"), "frameCount": video.get("nb_frames"),
         "videoCodec": video.get("codec_name"), "audioCodec": audio.get("codec_name"),
+        "profile": video.get("profile"), "pixelFormat": video.get("pix_fmt"),
+        "sampleRate": audio.get("sample_rate"),
         "duration": float(metadata["format"]["duration"]) if "duration" in metadata["format"] else None,
         "videoStart": video.get("start_time"), "audioStart": audio.get("start_time"),
         "peakDbfs": float(peaks[-1]) if peaks else None,
@@ -156,6 +158,11 @@ async def inputs(request, directory):
 
 
 def render(directory, project, assets):
+    profile = project.get("exportProfile","master")
+    if profile not in {"master","review"}:
+        raise ValueError("Unknown export profile")
+    encoded_width,encoded_height = (WIDTH,HEIGHT) if profile == "master" else (720,1280)
+    codec_profile,quality = ("high",17) if profile == "master" else ("main",21)
     scenes = project["scenes"]
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= 60:
         raise ValueError("Export supports 1–60 scenes")
@@ -197,7 +204,15 @@ def render(directory, project, assets):
             ]
             if kind == "video":
                 filters.append(f"fps={FPS}")
-            filters.append(f"zoompan=z='{base}*(1+{intensity}*({factor}))':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={1 if kind == 'video' else count}:s={WIDTH}x{HEIGHT}:fps={FPS}")
+            expression = f"{base}*(1+{intensity}*({factor}))"
+            anchor_x,anchor_y = .5,.5
+            if scene.get("camera"):
+                camera = scene["camera"]
+                start_zoom,end_zoom = (number(value,1,2.5) for value in camera["zoom"])
+                anchor_x,anchor_y = (number(value,0,1) for value in camera["anchor"])
+                expression = f"{start_zoom}+({end_zoom-start_zoom})*({eased})"
+                upscaled = min(stream["width"]/encoded_width,stream["height"]/encoded_height) < max(start_zoom,end_zoom)
+            filters.append(f"zoompan=z='{expression}':x='(iw-iw/zoom)*{anchor_x}':y='(ih-ih/zoom)*{anchor_y}':d={1 if kind == 'video' else count}:s={WIDTH}x{HEIGHT}:fps={FPS}")
         else:
             options = ["-f", "lavfi", "-i", f"color=c=0x{color(scene.get('bg', '#181827'))}:s={WIDTH}x{HEIGHT}:r={FPS}"]
             filters = []
@@ -253,6 +268,7 @@ def render(directory, project, assets):
         subtitles(directory / "captions.ass", ordered, project.get("captions", {}))
         filters.append(f"[0:v]ass={directory / 'captions.ass'}[video]")
     mix = []
+    signature_coverage = "none"
     for track in project.get("audio", []):
         if track.get("mute"):
             continue
@@ -264,29 +280,44 @@ def render(directory, project, assets):
         trim = f"atrim=start={source_in}"
         if source_out is not None:
             trim += f":end={number(source_out,source_in+.001,36000)}"
+        if track.get("track") == "signature" and volume > 0 and delay/1000 < timeline:
+            metadata = probe(media)["format"]
+            duration = float(metadata["duration"]) if metadata.get("duration") else None
+            end = min(float(source_out),duration) if source_out is not None and duration is not None else (
+                float(source_out) if source_out is not None else duration
+            )
+            if end is not None and end > source_in:
+                signature_coverage = "full" if delay/1000 + end-source_in <= timeline + 1/FPS else "partial"
         index = next_input + len(mix)
         parameters.extend([*LOCAL_INPUT, "-i", media])
-        filters.append(f"[{index}:a]{trim},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume},adelay={delay}:all=1[a{index}]")
+        filters.append(f"[{index}:a]{trim},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=mono,volume={volume},adelay={delay}:all=1[a{index}]")
         mix.append(f"[a{index}]")
     if mix:
         filters.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0,alimiter=limit=0.794:level=0:latency=1,apad[audio]")
         audio_map = "[audio]"
     else:
-        parameters.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        parameters.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"])
         audio_map = f"{next_input}:a"
-    parameters.extend(["-filter_complex",";".join(filters),"-map","[video]","-map",audio_map])
+    video_map = "[video]"
+    if profile == "review":
+        filters.append("[video]scale=720:1280:flags=lanczos[review]")
+        video_map = "[review]"
+    parameters.extend(["-filter_complex",";".join(filters),"-map",video_map,"-map",audio_map])
     output = directory / "moe-studio.mp4"
     ffmpeg(*parameters, "-t", timeline, "-r", FPS,
-           "-c:v", "libx264", "-threads", 3, "-preset", "veryfast", "-crf", 19, "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output)
+           "-c:v", "libx264", "-threads", 3, "-preset", "veryfast", "-crf", quality, "-profile:v", codec_profile, "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "1", "-movflags", "+faststart", output)
     report = inspect(output)
-    if (report["width"], report["height"], report["videoCodec"], report["audioCodec"], report["frameRate"]) != (WIDTH, HEIGHT, "h264", "aac", "30/1"):
+    if (report["width"], report["height"], report["videoCodec"], report["audioCodec"], report["frameRate"]) != (encoded_width, encoded_height, "h264", "aac", "30/1") or report["profile"].lower() != codec_profile or report["pixelFormat"] != "yuv420p" or report["sampleRate"] != "44100":
         raise ValueError("Output format verification failed")
     if report["frameCount"] != str(frame) or report["duration"] is None or abs(report["duration"] - timeline) > 0.07:
         raise ValueError("Output duration verification failed")
-    if mix and report["peakDbfs"] is not None and report["peakDbfs"] >= -.1:
+    if mix and ((report["peakDbfs"] is not None and report["peakDbfs"] >= -.1)
+                or (report["truePeakDbtp"] is not None and report["truePeakDbtp"] >= 0)):
         raise ValueError("Decoded audio reached the clipping threshold. Reduce track levels and export again.")
     report["sources"] = sources
+    report["signatureIncluded"] = signature_coverage != "none"
+    report["signatureCoverage"] = signature_coverage
     return output, report
 
 

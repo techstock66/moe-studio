@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 
 router = APIRouter(prefix="/api/presets")
 V26 = ("MOE_Signature_Preset_01_V26.json", "add98dbcb28a266785b460da1e28d1b1df8eb5869dd5650cd59ae01fb411f0d7")
+SIGNATURE_SHA256 = "347b8337d29ceb6891715f26669d680211c302e9b2684dade5f55c45c0e870f9"
 V28 = ("MOE_Progressive_Reveal_01_V28.json", "bb72dab8b1446efca56ede7865fdf720e8952f81f79c230cb76ec44fa5ad11e7")
 
 
@@ -70,4 +71,26 @@ def signature():
     path = root / Path(source["audio"]["signature_asset"]).name if source else None
     if not path or not path.is_file():
         raise HTTPException(404, "The approved signature recording is not mounted.")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != SIGNATURE_SHA256:
+        raise HTTPException(503, "Mounted signature recording failed its SHA-256 check.")
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/reference-audio/{kind}")
+def reference_audio(kind: str):
+    definitions = {
+        "mix": ("reference_mix", "41eb18ba2011fb2ac4a2c6a200367487b4406b3f1bb72501b8df6651fcfc08f2", "audio/mp4"),
+        "bed": ("sound_bed", "331ab07a87c290c9778d355477f2ad329ed859eaffd4742c0e5e7b13eb2f11f6", "audio/wav"),
+    }
+    configured = os.environ.get("MOE_PRESET_DIR")
+    if not configured or kind not in definitions:
+        raise HTTPException(404, "Approved reference audio is unavailable.")
+    root = Path(configured)
+    source = approved(root, V26)
+    field, digest, media_type = definitions[kind]
+    path = root / Path(source["audio"][field]).name if source else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "Approved reference audio is unavailable.")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise HTTPException(503, "Mounted audio failed its SHA-256 check.")
+    return FileResponse(path,media_type=media_type,headers={"Cache-Control":"private, no-store"})

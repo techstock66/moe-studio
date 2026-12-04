@@ -50,8 +50,11 @@ const studioCompositor = (() => {
     context.globalAlpha = frameStyle(scene,frame);
     context.font = style.font === 'dejavu' ? '400 '+size+'px "'+fontName+'"' : (scene.textWeight || 800)+' '+size+'px Arial, sans-serif';
     const rows = lines(context,caption,max);
-    const authoredWords = caption === scene.text;
-    const selected = authoredWords ? new Set(scene.goldWords || []) : new Set();
+    const selected = new Set(scene.goldWords || []);
+    const tokens = text => text.trim().toLocaleLowerCase().split(/\s+/).map(word => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,''));
+    const authored = tokens(scene.text || ''), visible = tokens(caption);
+    const matchingOffsets = authored.flatMap((_,index) => visible.every((word,i) => word === authored[index+i]) ? [index] : []);
+    const tokenOffset = caption === scene.text ? 0 : matchingOffsets.length === 1 ? matchingOffsets[0] : -1;
     const top = centerY - (style.height ?? 115)/2;
     const origin = Number.isFinite(style.originOffset) ? top + style.originOffset : centerY-(rows.length-1)*rowHeight/2;
     context.textAlign = 'left';
@@ -72,8 +75,8 @@ const studioCompositor = (() => {
       let x = 0;
       for (const [index,word] of line.split(' ').entries()) {
         const token = previousWords+index;
-        const gold = selected.has(token);
-        const onset = authoredWords ? scene.goldOnsets?.[token] : undefined;
+        const gold = tokenOffset >= 0 && selected.has(token+tokenOffset);
+        const onset = tokenOffset >= 0 ? scene.goldOnsets?.[token+tokenOffset] : undefined;
         const before = context.globalAlpha;
         if (gold && style.reveal && Number.isFinite(onset)) {
           const progress = Math.max(0,Math.min(1,(frame-onset+1)/style.reveal));
