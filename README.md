@@ -56,3 +56,5 @@ Set `MOE_CHROMIUM` to an installed Chromium executable when appropriate. Set `MO
 See [RC2 acceptance, deployment configuration, and test results](docs/RELEASE_RC2.md). The original [RC1 matrix](docs/RELEASE_0.46.md) is retained as a release record.
 
 See the [RC3 interaction audit and physical iPhone checklist](docs/RELEASE_RC3.md) for touch controls and native file selection.
+
+See [V0.50 private provisioning, workflow, and acceptance report](docs/RELEASE_V050.md) for the V26 and V28 catalogs, audio references and verified export profiles.

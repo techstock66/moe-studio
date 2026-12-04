@@ -81,6 +81,10 @@
       width:min(94vw,560px); max-height:85dvh; overflow:auto; border-radius:12px; padding:1rem }
     .studio-dialog::backdrop { background:#000a }
     .studio-dialog header { display:flex; align-items:center; justify-content:space-between; gap:1rem }
+    .studio-dialog input[type=checkbox] { width:auto; accent-color:#d0b477 }
+    .studio-preset-modules { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.3rem;
+      border:1px solid #64583c; border-radius:6px; margin:.75rem 0; padding:.45rem .65rem }
+    .studio-preset-modules label { display:flex!important; align-items:center; justify-content:space-between; margin:0!important; min-height:32px }
     .studio-dialog h2 { font-size:1.1rem; margin:0 }
     .studio-dialog h3 { margin:1rem 0 .4rem }
     .studio-dialog label { display:grid; gap:.3rem; margin:.55rem 0 }
@@ -1754,6 +1758,7 @@
   const presetScope = field(presetDialog,'Apply to',select({scene:'Selected scene',all:'Entire production'}));
   const motionBeat = field(presetDialog,'Motion beat',select({opening:'Opening',phone:'Phone',decision:'Decision',notebook:'Notebook'}));
   const moduleBox = document.createElement('fieldset');
+  moduleBox.className = 'studio-preset-modules';
   moduleBox.innerHTML = '<legend>Settings to apply</legend>';
   const moduleChecks = Object.fromEntries(studioPresets.names.map(name => {
     const control = field(moduleBox,name[0].toUpperCase()+name.slice(1),input('checkbox'));
