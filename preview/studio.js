@@ -1502,6 +1502,176 @@
     compliance.showModal();
   }));
 
+  const presetDialog = dialog('Preset library');
+  const presetChoice = field(presetDialog,'Preset',select({}));
+  const presetName = field(presetDialog,'Custom preset name',input('text'));
+  const presetScope = field(presetDialog,'Apply to',select({scene:'Selected scene',all:'Entire production'}));
+  const motionBeat = field(presetDialog,'Motion beat',select({opening:'Opening',phone:'Phone',decision:'Decision',notebook:'Notebook'}));
+  const moduleBox = document.createElement('fieldset');
+  moduleBox.innerHTML = '<legend>Settings to apply</legend>';
+  const moduleChecks = Object.fromEntries(studioPresets.names.map(name => {
+    const control = field(moduleBox,name[0].toUpperCase()+name.slice(1),input('checkbox'));
+    control.checked = true;
+    return [name,control];
+  }));
+  const presetPreview = studioCompositor.canvas();
+  presetPreview.style.cssText = 'width:110px;height:auto;background:#151515;border:1px solid #65583f';
+  presetPreview.hidden = true;
+  const presetStatus = document.createElement('p');
+  presetStatus.setAttribute('role','status');
+  const presetFile = field(presetDialog,'Import preset JSON',input('file'));
+  presetFile.accept = '.json,application/json';
+  presetDialog.append(moduleBox,presetPreview,presetStatus);
+  let approvedPresets = [], presetCatalogLoaded = false, approvedSignatureAvailable = false, previewedPreset = '';
+  const customPresets = () => workspace.customPresets ||= {};
+  const chosenPreset = () => presetChoice.value.startsWith('approved:')
+    ? approvedPresets.find(item => 'approved:'+item.revision === presetChoice.value)
+    : customPresets()[presetChoice.value];
+  const checkedModules = () => Object.entries(moduleChecks).filter(([,control]) => control.checked && !control.disabled).map(([name]) => name);
+  const previewKey = () => JSON.stringify([presetChoice.value,presetScope.value,motionBeat.value,checkedModules(),scenes[selected].id]);
+
+  function renderPresetChoices(selection = presetChoice.value) {
+    presetChoice.replaceChildren(new Option('Choose a preset',''));
+    for (const item of approvedPresets) presetChoice.add(new Option(item.name+' · Approved','approved:'+item.revision));
+    for (const [id,item] of Object.entries(customPresets())) presetChoice.add(new Option(item.name,id));
+    presetChoice.value = [...presetChoice.options].some(option => option.value === selection) ? selection : '';
+    const preset = chosenPreset();
+    presetName.value = preset?.approved ? '' : (preset?.name || '');
+    for (const [name,control] of Object.entries(moduleChecks)) control.disabled = !preset?.modules[name];
+    presetPreview.hidden = true;
+    previewedPreset = '';
+  }
+
+  async function refreshPresetCatalog() {
+    if (presetCatalogLoaded) return;
+    try {
+      const response = await timedFetch(endpoint('api/presets'),{},10000);
+      if (!response.ok) throw Error('Approved catalog unavailable or checksum verification failed.');
+      const payload = await response.json();
+      approvedPresets = payload.presets.map(item => Object.freeze({
+        ...studioPresets.validate(item), revision:item.revision, approved:true,
+      }));
+      approvedSignatureAvailable = Boolean(payload.signature);
+      presetCatalogLoaded = true;
+    } catch (error) { presetStatus.textContent = error.message; }
+    renderPresetChoices();
+  }
+
+  function applyCaptionModule(scene, values) {
+    scene.captionStyle = {...scene.captionStyle,...values};
+    if (values.top != null || values.height != null) {
+      const style = scene.captionStyle;
+      scene.y = ((style.top ?? 1630)+(style.height ?? 115)/2)/19.2;
+    }
+    if (values.size != null) scene.fontSize = values.size/4;
+    if (values.align) scene.align = values.align;
+    if (values.color) scene.textColor = values.color;
+    if (values.x != null) scene.x = values.x/10.8;
+  }
+
+  function applyMotionModule(scene, values) {
+    const beat = values.beats?.[motionBeat.value] || Object.values(values.beats || {})[0];
+    if (!beat) return;
+    scene.camera = {...clone(beat),provenance:values.provenance || 'Custom preset'};
+  }
+
+  function previewPreset() {
+    const preset = chosenPreset(), modules = checkedModules();
+    if (!preset || !modules.length) { presetStatus.textContent = 'Choose a preset and at least one module.'; return; }
+    const scene = clone(sceneAt());
+    if (modules.includes('caption')) applyCaptionModule(scene,preset.modules.caption);
+    presetPreview.style.backgroundColor = scene.bg;
+    studioCompositor.paint(presetPreview,scene,scene.text || 'Caption preview');
+    presetPreview.hidden = false;
+    previewedPreset = previewKey();
+    const effects = modules.includes('motion') ? ' Motion uses the '+motionBeat.value+' beat. '+(preset.modules.motion.provenance || '') : '';
+    presetStatus.textContent = 'Previewed '+modules.join(', ')+'. Existing media and wording will be kept.'+effects;
+  }
+
+  presetDialog.append(button('Preview preset',previewPreset), button('Apply preset', async () => {
+    const preset = chosenPreset(), modules = checkedModules();
+    if (!preset || !modules.length || previewedPreset !== previewKey()) {
+      presetStatus.textContent = 'Preview this selection before applying.';
+      return;
+    }
+    checkpoint();
+    const target = presetScope.value === 'all' ? scenes : [sceneAt()];
+    for (const scene of target) {
+      if (modules.includes('caption')) applyCaptionModule(scene,preset.modules.caption);
+      if (modules.includes('motion')) applyMotionModule(scene,preset.modules.motion);
+    }
+    if (modules.includes('caption') && presetScope.value === 'all') {
+      renditionSettings.captionStyle = {...renditionSettings.captionStyle,...preset.modules.caption};
+    }
+    for (const name of ['audio','ending','export']) {
+      if (modules.includes(name)) renditionSettings[name+'Preset'] = clone(preset.modules[name]);
+    }
+    render();
+    const saved = await save();
+    presetStatus.textContent = (saved ? 'Applied and saved. ' : 'Applied in memory. ')+
+      'Undo restores the entire operation. Audio targets and ending duration are reference settings.';
+  }), button('Save current settings as preset', async () => {
+    try {
+      const scene = sceneAt();
+      const caption = {...scene.captionStyle,size:scene.fontSize*4,align:scene.align,color:scene.textColor || '#FFFFFF',x:scene.x*10.8};
+      if (!scene.captionStyle) caption.top = Math.max(0,scene.y*19.2-57.5);
+      const modules = {caption};
+      if (scene.camera) modules.motion = {beats:{opening:{zoom:scene.camera.zoom,anchor:scene.camera.anchor}},provenance:scene.camera.provenance};
+      for (const name of ['audio','ending','export']) if (renditionSettings[name+'Preset']) modules[name] = renditionSettings[name+'Preset'];
+      const item = studioPresets.validate({schema:1,name:presetName.value,modules});
+      const id = crypto.randomUUID();
+      customPresets()[id] = item;
+      renderPresetChoices(id);
+      presetStatus.textContent = await save() ? 'Custom preset saved.' : 'Custom preset is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }), button('Duplicate preset', async () => {
+    const item = chosenPreset();
+    if (!item) { presetStatus.textContent = 'Choose a preset to duplicate.'; return; }
+    const id = crypto.randomUUID();
+    customPresets()[id] = studioPresets.validate({...item,name:(item.name+' copy').slice(0,100)});
+    renderPresetChoices(id);
+    presetStatus.textContent = await save() ? 'Editable copy saved.' : 'Editable copy is in memory only.';
+  }), button('Rename custom preset', async () => {
+    const item = chosenPreset();
+    if (!item || item.approved) { presetStatus.textContent = 'Choose an editable copy to rename.'; return; }
+    try {
+      customPresets()[presetChoice.value] = studioPresets.validate({...item,name:presetName.value});
+      renderPresetChoices();
+      presetStatus.textContent = await save() ? 'Preset renamed.' : 'Rename is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }), button('Restore approved selection', () => {
+    const baseline = approvedPresets.find(item => item.revision.startsWith('V26'));
+    if (!baseline) { presetStatus.textContent = 'The approved V26 catalog is unavailable.'; return; }
+    renderPresetChoices('approved:'+baseline.revision);
+    for (const control of Object.values(moduleChecks)) control.checked = true;
+    previewPreset();
+  }), button('Export preset JSON', () => {
+    const item = chosenPreset();
+    if (!item) { presetStatus.textContent = 'Choose a preset to export.'; return; }
+    const blob = new Blob([JSON.stringify(studioPresets.validate(item),null,2)],{type:'application/json'});
+    download('moe-preset-v1.json',blob);
+  }));
+  presetChoice.onchange = () => renderPresetChoices();
+  presetFile.onchange = async () => {
+    const file = presetFile.files[0];
+    presetFile.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 65536) throw Error('Preset JSON exceeds 64 KiB.');
+      const item = studioPresets.validate(JSON.parse(await file.text()));
+      const id = crypto.randomUUID();
+      customPresets()[id] = item;
+      renderPresetChoices(id);
+      presetStatus.textContent = await save() ? 'Custom preset imported.' : 'Custom preset is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  };
+  menu39.append(button('Preset library', () => {
+    if (!ready) return;
+    renderPresetChoices();
+    presetDialog.showModal();
+    refreshPresetCatalog();
+  }));
+
   const reviewStatus = document.createElement('p');
   reviewStatus.setAttribute('role','status');
   hook.append(button('Check narration onset and ending', async () => {
