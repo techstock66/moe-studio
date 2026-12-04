@@ -21,7 +21,7 @@ const {chromium, webkit} = require('playwright');
     page.on('pageerror', error => { errors.push(error.message); console.log('Page error:',error.message); });
     page.on('dialog', dialog => { if (dialog.type() === 'alert') console.log('Browser alert:',dialog.message()); return dialog.accept(); });
     await page.goto(process.env.MOE_URL || 'http://127.0.0.1:3100');
-    await page.getByText('0.46 RC3',{exact:true}).waitFor();
+    await page.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
     await page.locator('#media').setInputFiles({name:path.basename(clip),mimeType:'video/mp4',buffer:await readFile(clip)});
     await page.waitForFunction(() => document.querySelector('#visual video')?.readyState >= 2).catch(async error => {
       console.log('Visual import:', await page.evaluate(() => ({recovery:recoveryStatus.textContent,
@@ -124,7 +124,7 @@ const {chromium, webkit} = require('playwright');
     });
     await page.waitForTimeout(500);
     await page.reload();
-    await page.getByText('0.46 RC3',{exact:true}).waitFor();
+    await page.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
     assert.equal(await page.evaluate(() => scenes[0].text),'TikTok caption');
     assert.equal(await page.evaluate(() => scenes[0].motion43.mode),'in');
     assert.ok(Math.abs(await page.evaluate(() => audioTracks.effects.volume) - .37) < 1e-6);
@@ -195,7 +195,7 @@ const {chromium, webkit} = require('playwright');
     const mobile = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     mobile.on('pageerror', error => errors.push(error.message));
     await mobile.goto(process.env.MOE_URL || 'http://127.0.0.1:3100');
-    await mobile.getByText('0.46 RC3',{exact:true}).waitFor();
+    await mobile.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
     await mobile.locator('#projectFile').setInputFiles(backupPath);
     await mobile.waitForFunction(() => audioFiles.narration?.name === 'moe-narration.wav');
     assert.equal(await mobile.evaluate(() => scenes[0].layers.length),2);
@@ -242,14 +242,14 @@ const {chromium, webkit} = require('playwright');
       request.onerror = () => reject(request.error);
     }));
     await migration.goto(origin);
-    await migration.getByText('0.46 RC3',{exact:true}).waitFor();
+    await migration.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
     assert.equal(await migration.evaluate(() => scenes[0].text),'RC1 saved caption');
     assert.ok(await migration.evaluate(() => new Promise(resolve => {
       const req = indexedDB.open('moe-studio-release',1);
       req.onsuccess = () => {
         const tx = req.result.transaction('workspace');
         const old = tx.objectStore('workspace').get('library');
-        const current = tx.objectStore('workspace').get('rc2-current');
+        const current = tx.objectStore('workspace').get('v050-current');
         tx.oncomplete = () => { req.result.close(); resolve(old.result?.active === 'old' && current.result?.schema === 2); };
       };
     })));

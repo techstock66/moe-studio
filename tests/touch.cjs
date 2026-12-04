@@ -21,7 +21,7 @@ const browserType = process.env.MOE_WEBKIT ? webkit : chromium;
       else await dialog.accept();
     });
     await page.goto(url);
-    await page.getByText('0.46 RC3',{exact:true}).waitFor();
+    await page.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
 
     async function tap(locator) {
       await locator.scrollIntoViewIfNeeded({timeout:5000});
@@ -106,7 +106,7 @@ const browserType = process.env.MOE_WEBKIT ? webkit : chromium;
     assert.equal(download.suggestedFilename(),'test-reference.png');
     await tap(library.getByRole('button',{name:'Close',exact:true}));
     await page.reload();
-    await page.getByText('0.46 RC3',{exact:true}).waitFor();
+    await page.getByText(process.env.MOE_BUILD || '0.50',{exact:true}).waitFor();
     assert.equal(await page.evaluate(() => audioFiles.cassette?.name),'music.wav');
     await tap(page.locator('.project-menu > summary'));
     await tap(page.getByRole('button',{name:'Asset library',exact:true}));

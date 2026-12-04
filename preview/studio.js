@@ -40,6 +40,7 @@
       return input;
     }
     const container = document.createElement('label');
+    input.setAttribute('aria-label',label);
     container.append(label, input);
     parent.append(container);
     return input;
@@ -80,6 +81,10 @@
       width:min(94vw,560px); max-height:85dvh; overflow:auto; border-radius:12px; padding:1rem }
     .studio-dialog::backdrop { background:#000a }
     .studio-dialog header { display:flex; align-items:center; justify-content:space-between; gap:1rem }
+    .studio-dialog input[type=checkbox] { width:auto; accent-color:#d0b477 }
+    .studio-preset-modules { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.3rem;
+      border:1px solid #64583c; border-radius:6px; margin:.75rem 0; padding:.45rem .65rem }
+    .studio-preset-modules label { display:flex!important; align-items:center; justify-content:space-between; margin:0!important; min-height:32px }
     .studio-dialog h2 { font-size:1.1rem; margin:0 }
     .studio-dialog h3 { margin:1rem 0 .4rem }
     .studio-dialog label { display:grid; gap:.3rem; margin:.55rem 0 }
@@ -189,7 +194,7 @@
   }
 
   let diskVersion = 0, writeQueue = Promise.resolve(), preservePrior = false;
-  async function storage(value, key = 'rc2-current') {
+  async function storage(value, key = 'v050-current') {
     const db = await database;
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('workspace', value ? 'readwrite' : 'readonly');
@@ -206,8 +211,8 @@
         }
         value.version = diskVersion + 1;
         try {
-          if (result && !preservePrior) store.put(result,'rc2-previous');
-          store.put(value,'rc2-current');
+          if (result && !preservePrior) store.put(result,'v050-previous');
+          store.put(value,'v050-current');
         } catch (error) {
           conflict = error;
           transaction.abort();
@@ -231,17 +236,19 @@
   let restoringHistory = false;
   const working = () => workspace.projects[active];
 
-  function snapshot() {
+  let timingDraft;
+  const timingState = () => ({words:clone(autoWords),mode:autoMode,origin:autoOrigin,offset:autoOffset});
+  function snapshot(includePreview = false) {
     const audio = {};
     for (const key of tracks) {
       const player = audioTracks[key];
       if (audioFiles[key]) audio[key] = {
-        file: audioFiles[key], volume: player.volume, muted: player.muted, start: player.moeStart || 0,
+        file: audioFiles[key], volume: player.volume, muted: player.muted, start: player.moeStart || 0, in:player.moeIn || 0, out:player.moeOut,
       };
     }
     return {
       scenes: clone(scenes), audio,
-      captions: {words: clone(autoWords), mode: autoMode, origin: autoOrigin, offset: autoOffset},
+      captions: clone(!includePreview && timingDraft ? timingDraft.original : timingState()),
       settings: clone(renditionSettings),
     };
   }
@@ -354,11 +361,14 @@
     const canvas = audioWave[key];
     canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     player.moeStart = record?.start || 0;
+    player.moeIn = record?.in || 0;
+    player.moeOut = record?.out;
     player.volume = record?.volume ?? 1;
     player.muted = Boolean(record?.muted);
     $(key+'Mute').textContent = player.muted ? 'Unmute' : 'Mute';
     $(key+'Status').textContent = record?.file.name ?? 'No audio';
     if (key === 'narration') {
+      timingDraft = null;
       autoWords = [];
       autoMode = 'off';
       autoPeaks = [];
@@ -482,7 +492,7 @@
       try {
         await validateAudio(file);
         if (working() !== original || originalEdition !== edition) throw Error('The active edition changed. Import again in the target edition.');
-        loadTrack(key, {...snapshot().audio[key], file});
+        loadTrack(key, {...snapshot().audio[key], file, in:0, out:undefined});
         libraryRecords.push({id:crypto.randomUUID(), name:file.name, category:trackLabels[key], file});
         const saved = await save();
         timelineStatus.textContent = saved ? trackLabels[key]+' imported: '+file.name : trackLabels[key]+' loaded. Export a backup to keep it.';
@@ -527,7 +537,7 @@
   const projectSelect = field(projectDialog, 'Saved projects', select({}));
   const editionSelect = field(projectDialog, 'Platform edition', select(platforms));
   const titleInput = field(projectDialog, 'Project name', input('text'));
-  const formatInput = field(projectDialog, 'Export format', select({server:'Validated vertical MP4 · 1080 × 1920', browser:'Browser recording · format depends on device'}));
+  const formatInput = field(projectDialog, 'Export format', select({server:'Master MP4 · 1080 × 1920',review:'iPhone review MP4 · 720 × 1280', browser:'Browser recording · format depends on device'}));
   const projectStatus = document.createElement('p');
   const projectTools = button('Projects & editions', () => {
     if (!ready) return;
@@ -541,7 +551,7 @@
     projectSelect.value = active;
     editionSelect.value = edition;
     titleInput.value = working().title;
-    formatInput.value = renditionSettings.format || 'server';
+    formatInput.value = renditionSettings.format || (renditionSettings.exportPreset?.profile === 'review' ? 'review' : 'server');
   }
 
   projectSelect.onchange = async () => {
@@ -585,7 +595,7 @@
     } catch { projectStatus.textContent = 'Persistent storage is unavailable.'; }
   }), button('Recover previous device save as a copy', async () => {
     try {
-      const previous = await restoreDevice(await storage(undefined,'rc2-previous'));
+      const previous = await restoreDevice(await storage(undefined,'v050-previous'));
       const recovered = previous?.projects?.[active] || previous?.projects?.[previous.active];
       if (!recovered) throw Error('No prior device save is available.');
       recordHistory();
@@ -696,6 +706,128 @@
   };
 
   const inspector = document.querySelector('.right');
+  const captionEditor = document.createElement('details');
+  captionEditor.innerHTML = '<summary>Caption styling and emphasis</summary>';
+  inspector.append(captionEditor);
+  const wordList = document.createElement('div');
+  const captionDiagnostics = document.createElement('p');
+  const captionTop = field(captionEditor,'Overlay top (1080 × 1920 pixels)',input('number'));
+  const drawOrigin = field(captionEditor,'Optional text drawing origin Y (pixels)',input('number'));
+  const captionSpacing = field(captionEditor,'Line spacing adjustment (pixels)',input('number'));
+  const captionEnter = field(captionEditor,'Entrance frames',input('number'));
+  const captionExit = field(captionEditor,'Exit frames',input('number'));
+  captionEditor.append(wordList,captionDiagnostics);
+  let paintedWordKey;
+  function updateCaptionEditor() {
+    if (!captionEditor.open) return;
+    const scene = sceneAt(), style = scene.captionStyle || {};
+    const top = scene.y*19.2-(style.height ?? 115)/2;
+    captionTop.value = Math.round(top*100)/100;
+    drawOrigin.value = Number.isFinite(style.originOffset) ? Math.round(top+style.originOffset) : '';
+    captionSpacing.value = style.spacing || 0;
+    captionEnter.value = style.enter || 0;
+    captionExit.value = style.exit || 0;
+    const words = scene.text.trim().split(/\s+/).filter(Boolean);
+    const key = JSON.stringify([scene.id,words,scene.goldWords,scene.goldOnsets,style.reveal]);
+    if (key !== paintedWordKey) {
+      paintedWordKey = key;
+      wordList.replaceChildren();
+      words.forEach((word,index) => {
+        const active = scene.goldWords?.includes(index) || false;
+        const control = button(word,() => {
+          checkpoint();
+          scene.captionStyle ||= {};
+          const selectedWords = new Set(scene.goldWords || []);
+          if (active) selectedWords.delete(index);
+          else selectedWords.add(index);
+          scene.goldWords = [...selectedWords];
+          updateCaptionEditor();
+          paintCaption(true);
+          queueSave();
+        });
+        control.setAttribute('aria-pressed',String(active));
+        if (active) control.style.color = '#D9B66B';
+        wordList.append(control);
+        if (active && style.reveal) {
+          const onset = field(wordList,'“'+word+'” onset in scene (seconds)',input('number'));
+          onset.step = '0.033333333';
+          onset.value = Number.isFinite(scene.goldOnsets?.[index]) ? (scene.goldOnsets[index]/30).toFixed(3) : '';
+          onset.onchange = () => {
+            checkpoint();
+            scene.goldOnsets ||= {};
+            if (!onset.value) delete scene.goldOnsets[index];
+            else scene.goldOnsets[index] = Math.max(0,Math.min(Math.round(scene.duration*30)-1,Math.round(Number(onset.value)*30)));
+            paintCaption(true);
+            queueSave();
+          };
+        }
+      });
+    }
+  }
+  captionEditor.ontoggle = () => { paintedWordKey = null; updateCaptionEditor(); };
+  for (const [control,key,low,high] of [[captionSpacing,'spacing',0,30],[captionEnter,'enter',0,30],[captionExit,'exit',0,30]]) {
+    control.onchange = () => {
+      checkpoint();
+      (sceneAt().captionStyle ||= {})[key] = Math.max(low,Math.min(high,Math.round(Number(control.value)||0)));
+      render();
+    };
+  }
+  captionTop.onchange = () => {
+    checkpoint();
+    const scene = sceneAt();
+    const top = Math.max(0,Math.min(1920,Number(captionTop.value)||0));
+    scene.y = (top+((scene.captionStyle ||= {}).height ?? 115)/2)/19.2;
+    render();
+  };
+  drawOrigin.onchange = () => {
+    checkpoint();
+    const style = sceneAt().captionStyle ||= {};
+    if (!drawOrigin.value) delete style.originOffset;
+    else style.originOffset = Math.max(0,Math.min(1920,Number(drawOrigin.value)||0))-(sceneAt().y*19.2-(style.height ?? 115)/2);
+    render();
+  };
+  captionEditor.append(button('Check caption bounds', async () => {
+    try {
+      const scene = sceneAt();
+      if (scene.captionStyle?.font === 'dejavu') await studioCompositor.loadFont();
+      const bounds = studioCompositor.paint(canvas,scene,autoCaption(t,scene.text),Math.max(0,Math.floor((t-startOf(selected))*30)));
+      if (!bounds) { captionDiagnostics.textContent = 'Apply a caption style and enter text to check its bounds.'; return; }
+      const clipped = bounds.left<0 || bounds.right>1080 || bounds.top<0 || bounds.bottom>1920;
+      const safeBottom = $('riGuide').value === 'off' ? 1920 : 1920*(1-Number($('riBottom').value)/100);
+      captionDiagnostics.textContent = clipped ? 'Caption extends beyond the output canvas.' :
+        bounds.bottom>safeBottom ? 'Caption crosses the active platform guide.' : 'Caption fits the canvas and active guide.';
+    } catch { captionDiagnostics.textContent = 'DejaVu Sans could not be loaded.'; }
+  }));
+  $('add').addEventListener('click',() => {
+    if (!renditionSettings.captionStyle) return;
+    applyCaptionModule(sceneAt(),renditionSettings.captionStyle);
+    render();
+  });
+
+  const cameraEditor = document.createElement('details');
+  cameraEditor.innerHTML = '<summary>Scene camera</summary>';
+  inspector.append(cameraEditor);
+  const cameraFields = ['Start zoom (%)','End zoom (%)','Subject X (%)','Subject Y (%)'].map(label => field(cameraEditor,label,input('number')));
+  const cameraStatus = document.createElement('p');
+  function paintCameraEditor() {
+    if (!cameraEditor.open) return;
+    const scene = sceneAt(), camera = scene.camera;
+    const values = camera ? [...camera.zoom,...camera.anchor] : [scene.zoom/100,scene.zoom/100,.5,.5];
+    cameraFields.forEach((field,index) => field.value = Math.round(values[index]*10000)/100);
+    cameraStatus.textContent = camera?.provenance || 'Set independent motion for this scene.';
+  }
+  cameraEditor.ontoggle = paintCameraEditor;
+  cameraEditor.append(button('Apply scene camera',() => {
+    const values = cameraFields.map(field => Number(field.value)/100);
+    if (values.some((n,index)=>!Number.isFinite(n) || n<(index<2?1:0) || n>(index<2?2.5:1))) {
+      cameraStatus.textContent = 'Zoom must be 100–250% and anchors 0–100%.';
+      return;
+    }
+    checkpoint();
+    sceneAt().camera = {zoom:values.slice(0,2),anchor:values.slice(2),provenance:'Manually configured'};
+    render();
+  }),cameraStatus);
+
   const sourceStart = field(inspector, 'Video source start (seconds)', input('number'));
   sourceStart.min = 0;
   sourceStart.max = 36000;
@@ -723,7 +855,7 @@
   const layerFile = field(layerControls,'Add image layer',input('file'));
   layerFile.accept = 'image/png,image/jpeg,image/webp,image/gif';
   const selectedLayer = () => sceneAt().layers?.find(layer => layer.id === layerSelect.value);
-  let paintedScene, paintedText;
+  let paintedScene, paintedText, paintedFrame;
 
   function paintLayers() {
     const previous = layerSelect.value;
@@ -754,10 +886,12 @@
   function paintCaption(force = false) {
     const scene = sceneAt();
     const caption = autoCaption(t,scene.text);
-    if (force || paintedScene !== scene || paintedText !== caption) {
-      studioCompositor.paint(canvas,scene,caption);
+    const frame = Math.max(0,Math.floor((t-startOf(selected))*30+1e-6));
+    if (force || paintedScene !== scene || paintedText !== caption || (scene.captionStyle && paintedFrame !== frame)) {
+      studioCompositor.paint(canvas,scene,caption,frame);
       paintedScene = scene;
       paintedText = caption;
+      paintedFrame = frame;
     }
   }
 
@@ -836,6 +970,8 @@
     sourceStart.disabled = sceneAt().mediaType !== 'video';
     fade.checked = Boolean(sceneAt().fade);
     paintLayers();
+    updateCaptionEditor();
+    paintCameraEditor();
     paintCaption(true);
   };
   sourceStart.onchange = () => {
@@ -885,6 +1021,27 @@
     refreshUnified();
     queueSave();
   };
+  const trimIn = field(mixer,'Source in (seconds)',input('number'));
+  const trimOut = field(mixer,'Source out (seconds, blank uses end)',input('number'));
+  trimIn.step = trimOut.step = '.01';
+  trimIn.min = trimOut.min = '0';
+  function setAudioTrim() {
+    const player = audioTracks[mixKey];
+    const start = Number(trimIn.value)||0;
+    const end = trimOut.value === '' ? undefined : Number(trimOut.value);
+    if (start < 0 || start >= player.duration || (end != null && (end <= start || end > player.duration))) {
+      mixerStatus.textContent = 'Source trim must be within the file and end after its start.';
+      return;
+    }
+    checkpoint();
+    player.moeIn = start;
+    player.moeOut = end;
+    mixerStatus.textContent = 'Source trim applied.';
+    syncAudio(true);
+    refreshUnified();
+    queueSave();
+  }
+  trimIn.onchange = trimOut.onchange = setAudioTrim;
   const previousMixer = showMixer;
   showMixer = key => {
     previousMixer(key);
@@ -892,6 +1049,9 @@
     mixerStatus.textContent = '';
     $('mixRemove').disabled = !audioFiles[key];
     startControl.value = audioTracks[key].moeStart || 0;
+    trimIn.value = audioTracks[key].moeIn || 0;
+    trimOut.value = audioTracks[key].moeOut ?? '';
+    trimIn.disabled = trimOut.disabled = !audioFiles[key];
     startControl.disabled = !audioFiles[key];
   };
   const layerLane = document.createElement('div');
@@ -926,7 +1086,7 @@
     for (const [key, parts] of Object.entries(unified)) {
       const audio = audioTracks[key];
       const start = audio.moeStart || 0;
-      const length = Math.max(0, Math.min(total()-start, audio.duration || 0));
+      const length = Math.max(0, Math.min(total()-start, Math.min(audio.duration || 0,audio.moeOut ?? Infinity)-(audio.moeIn||0)));
       parts.clip.style.left = timeX(start)+'px';
       parts.clip.style.width = Math.max(0,timeX(start+length)-timeX(start))+'px';
     }
@@ -1026,6 +1186,11 @@
       'Duration: '+(value.duration == null ? 'Unavailable' : value.duration+' s'),
       'Frame rate: '+available(value.frameRate),
       'Frames: '+available(value.frameCount),
+      'Video profile / pixel format: '+available(value.profile)+' / '+available(value.pixelFormat),
+      'Audio sample rate: '+available(value.sampleRate)+' Hz',
+      'Integrated loudness: '+(value.integratedLufs == null ? 'Unavailable' : value.integratedLufs+' LUFS'),
+      'True peak: '+(value.truePeakDbtp == null ? 'Unavailable' : value.truePeakDbtp+' dBTP'),
+      ...(typeof value.signatureIncluded === 'boolean' ? ['Spoken signature track in mix: '+(value.signatureIncluded ? 'Yes ('+value.signatureCoverage+')' : 'No')] : []),
       'Video / audio codec: '+available(value.videoCodec)+' / '+available(value.audioCodec),
       'Stream starts (video / audio): '+available(value.videoStart)+' / '+available(value.audioStart),
       'Peak: '+(value.peakDbfs == null ? 'Unavailable' : value.peakDbfs+' dBFS'+(value.peakDbfs >= -.1 ? ' · review possible clipping' : '')),
@@ -1034,6 +1199,10 @@
       'Potential static sections start at: '+(value.freezeStarts?.join(', ') || 'None detected'),
       'Review lip sync, distortion and caption placement in playback.',
     ];
+    if (renditionSettings.audioPreset && value.integratedLufs != null) {
+      const target = renditionSettings.audioPreset;
+      lines.push('Preset reference: '+target.lufs+' LUFS, '+target.peak+' dBTP');
+    }
     if (value.sources) lines.push(...value.sources.map(source => 'Scene '+source.scene+': '+(source.requiresUpscaling == null ?
       'generated background' : source.requiresUpscaling ? 'source pixels require enlargement' : 'source dimensions support output crop')));
     inspectStatus.textContent = lines.join('\n');
@@ -1084,18 +1253,25 @@
       for (const [key, record] of Object.entries(state.audio)) {
         const asset = 'audio'+audio.length;
         data.append(asset, record.file);
-        audio.push({asset, volume:record.volume, mute:record.muted, start:record.start, track:key});
+        audio.push({asset, volume:record.volume, mute:record.muted, start:record.start, in:record.in, out:record.out, track:key});
       }
-      state.captions.offset += state.audio.narration?.start || 0;
+      const narration = state.audio.narration;
+      if (narration) {
+        state.captions.words = state.captions.words.map(word => ({
+          ...word,start:Math.max(word.start,narration.in || 0),end:Math.min(word.end,narration.out ?? Infinity),
+        })).filter(word => word.end > word.start);
+        state.captions.offset += (narration.start || 0)-(narration.in || 0);
+      }
       const captionRasters = await studioCompositor.exportCaptions(state,data);
-      data.append('manifest', JSON.stringify({scenes:state.scenes, audio, captions:state.captions, captionRasters}));
+      const exportProfile = (state.settings.format || state.settings.exportPreset?.profile) === 'review' ? 'review' : 'master';
+      data.append('manifest', JSON.stringify({scenes:state.scenes, audio, captions:state.captions, captionRasters, exportProfile}));
       const response = await mediaRequest('export', data);
       inspection = JSON.parse(response.headers.get('X-MOE-Inspection') || 'null');
       if (!inspection?.decoded) throw Error('Export verification report missing.');
       const file = await response.blob();
       if (exportedURL) URL.revokeObjectURL(exportedURL);
       exportedURL = URL.createObjectURL(file);
-      const filename = (name || 'moe-studio')+'-'+platform+'.mp4';
+      const filename = (name || 'moe-studio')+'-'+platform+(exportProfile==='review' ? '-review' : '')+'.mp4';
       renderedVideo.src = exportLink.href = exportedURL;
       renderedVideo.hidden = exportLink.hidden = false;
       exportLink.download = filename;
@@ -1231,12 +1407,12 @@
   const library = dialog('Production asset library');
   const category = field(library,'Category',select({
     'Original footage':'Original footage','Character reference':'Character reference',
-    'MOE Girl reference':'MOE Girl reference','Narration':'Narration','Music':'Music','Sound effects':'Sound effects',
+    'MOE Girl reference':'MOE Girl reference','Narration':'Narration','Music':'Music','Sound effects':'Sound effects','Spoken signature':'Spoken signature',
     'Logo':'MOE logo','Cover':'Cover','Evidence':'Supporting evidence','Template':'Production template',
   }));
   const assetInput = field(library,'Import a file',input('file'));
   const assetAccept = {
-    'Original footage':'video/*,image/*','Character reference':'image/*','MOE Girl reference':'image/*',
+    'Original footage':'video/*,image/*','Character reference':'image/*','MOE Girl reference':'image/*','Spoken signature':'audio/*',
     Narration:'audio/*',Music:'audio/*','Sound effects':'audio/*',Logo:'image/*',Cover:'image/*',
   };
   function setAssetAccept() { assetInput.accept = assetAccept[category.value] || ''; }
@@ -1276,6 +1452,30 @@
         scene.brandAsset = asset.id;
         render();
         library.close();
+      }));
+      if (asset.category === 'Cover' && asset.file.type.startsWith('image/')) row.append(button('Apply as the signature ending', async () => {
+        const project = working(), target = edition, signature = audioTracks.signature;
+        if (!audioFiles.signature || !Number.isFinite(signature.duration) || signature.muted) {
+          libraryStatus.textContent = 'Insert and unmute a spoken signature first.';
+          return;
+        }
+        try {
+          const media = await encode45(asset.file);
+          if (project !== working() || target !== edition) return;
+          checkpoint();
+          const ending = scenes.find(scene => scene.signatureEnding) || make('Signature ending','');
+          const seconds = Math.min(signature.duration,signature.moeOut ?? Infinity)-(signature.moeIn||0);
+          ending.duration = Math.max(.5,Math.ceil(seconds*30)/30);
+          ending.signatureEnding = true;
+          ending.media = media;
+          ending.mediaType = 'image';
+          scenes = scenes.filter(scene => scene !== ending);
+          signature.moeStart = total();
+          scenes.push(ending);
+          setSelected(scenes.length-1);
+          await save();
+          libraryStatus.textContent = 'One signature ending synced to the spoken sign-off.';
+        } catch (error) { libraryStatus.textContent = error.message; }
       }));
       if (asset.category === 'Cover'  && asset.file.type.startsWith('image/')) row.append(button('Use as edition cover', () => {
         renditionSettings.cover = asset.id;
@@ -1502,6 +1702,336 @@
     compliance.showModal();
   }));
 
+  function restoreTiming(state) {
+    autoWords = clone(state.words);
+    autoMode = state.mode;
+    autoOrigin = state.origin;
+    autoOffset = state.offset;
+    $('autoMode').value = autoMode;
+    $('autoOffset').value = autoOffset;
+    paintAuto();
+    updateClock();
+  }
+  function startTimingDraft() {
+    timingDraft ||= {original:timingState()};
+  }
+  for (const control of [$('autoEstimate'),$('autoFile')]) {
+    const event = control.type === 'file' ? 'onchange' : 'onclick';
+    const action = control[event];
+    control[event] = async function (inputEvent) {
+      startTimingDraft();
+      await action.call(this,inputEvent);
+      if (timingDraft) $('autoStatus').textContent += ' · Preview draft. Commit to save or discard to restore.';
+    };
+  }
+  const timingReviewed = field(autoPanel,'I checked these word timings against playback',input('checkbox'));
+  for (const control of [$('autoEstimate'),$('autoFile')]) {
+    control.addEventListener(control.type === 'file' ? 'change' : 'click',() => { timingReviewed.checked = false; });
+  }
+  autoPanel.append(button('Preview caption timing',() => {
+    if (!autoWords.length) { $('autoStatus').textContent = 'Import or estimate timing first.'; return; }
+    if (autoMode === 'off') {
+      autoMode = 'word';
+      $('autoMode').value = autoMode;
+    }
+    goToTime(Math.max(0,autoWords[0].start + autoOffset + (audioTracks.narration.moeStart||0)-(audioTracks.narration.moeIn||0)));
+    closeSheet();
+    if (!playing) $('play').click();
+  }), button('Commit caption timing',async () => {
+    if (!timingDraft) return;
+    checkpoint();
+    timingDraft = null;
+    if (timingReviewed.checked) autoOrigin = 'Manually verified against playback';
+    await save();
+    $('autoStatus').textContent = 'Caption timing saved. '+autoOrigin+'. Undo restores previous timing.';
+  }), button('Discard caption timing draft',() => {
+    if (!timingDraft) return;
+    const original = timingDraft.original;
+    timingDraft = null;
+    restoreTiming(original);
+    $('autoStatus').textContent = 'Previous caption timing restored.';
+  }));
+
+  const presetDialog = dialog('Preset library');
+  const presetChoice = field(presetDialog,'Preset',select({}));
+  const presetName = field(presetDialog,'Custom preset name',input('text'));
+  const presetScope = field(presetDialog,'Apply to',select({scene:'Selected scene',all:'Entire production'}));
+  const motionBeat = field(presetDialog,'Motion beat',select({opening:'Opening',phone:'Phone',decision:'Decision',notebook:'Notebook'}));
+  const moduleBox = document.createElement('fieldset');
+  moduleBox.className = 'studio-preset-modules';
+  moduleBox.innerHTML = '<legend>Settings to apply</legend>';
+  const moduleChecks = Object.fromEntries(studioPresets.names.map(name => {
+    const control = field(moduleBox,name[0].toUpperCase()+name.slice(1),input('checkbox'));
+    control.checked = true;
+    return [name,control];
+  }));
+  const presetMonitor = document.createElement('div');
+  presetMonitor.style.cssText = 'position:relative;width:132px;aspect-ratio:9/16;overflow:hidden;border:1px solid #65583f;background:#151515';
+  const presetMedia = document.createElement('div');
+  presetMedia.style.cssText = 'position:absolute;inset:0;background-size:cover;background-position:center';
+  const presetPreview = studioCompositor.canvas();
+  presetPreview.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+  presetMonitor.append(presetMedia,presetPreview);
+  presetMonitor.hidden = true;
+  let presetAnimation;
+  presetDialog.addEventListener('close',() => {
+    if (presetAnimation) cancelAnimationFrame(presetAnimation);
+    presetMedia.replaceChildren();
+  });
+  const presetStatus = document.createElement('p');
+  presetStatus.setAttribute('role','status');
+  const presetFile = field(presetDialog,'Import preset JSON',input('file'));
+  presetFile.accept = '.json,application/json';
+  presetDialog.append(moduleBox,presetMonitor,presetStatus);
+  let approvedPresets = [], presetCatalogLoaded = false, approvedSignatureAvailable = false, previewedPreset = '';
+  const customPresets = () => workspace.customPresets ||= {};
+  const chosenPreset = () => presetChoice.value.startsWith('approved:')
+    ? approvedPresets.find(item => 'approved:'+item.revision === presetChoice.value)
+    : customPresets()[presetChoice.value];
+  const checkedModules = () => Object.entries(moduleChecks).filter(([,control]) => control.checked && !control.disabled).map(([name]) => name);
+  const previewKey = () => JSON.stringify([presetChoice.value,presetScope.value,motionBeat.value,checkedModules(),scenes[selected].id]);
+
+  function renderPresetChoices(selection = presetChoice.value) {
+    presetChoice.replaceChildren(new Option('Choose a preset',''));
+    for (const item of approvedPresets) presetChoice.add(new Option(item.name+' · Approved','approved:'+item.revision));
+    for (const [id,item] of Object.entries(customPresets())) presetChoice.add(new Option(item.name,id));
+    presetChoice.value = [...presetChoice.options].some(option => option.value === selection) ? selection : '';
+    const preset = chosenPreset();
+    presetName.value = preset?.approved ? '' : (preset?.name || '');
+    for (const [name,control] of Object.entries(moduleChecks)) control.disabled = !preset?.modules[name];
+    presetMonitor.hidden = true;
+    if (presetAnimation) cancelAnimationFrame(presetAnimation);
+    presetMedia.replaceChildren();
+    previewedPreset = '';
+  }
+
+  async function refreshPresetCatalog() {
+    if (presetCatalogLoaded) return;
+    try {
+      const response = await timedFetch(endpoint('api/presets'),{},10000);
+      if (!response.ok) throw Error('Approved catalog unavailable or checksum verification failed.');
+      const payload = await response.json();
+      approvedPresets = payload.presets.map(item => Object.freeze({
+        ...studioPresets.validate(item), revision:item.revision, approved:true,
+      }));
+      approvedSignatureAvailable = Boolean(payload.signature);
+      presetCatalogLoaded = true;
+    } catch (error) { presetStatus.textContent = error.message; }
+    renderPresetChoices();
+  }
+
+  function applyCaptionModule(scene, values) {
+    scene.captionStyle = {...scene.captionStyle,...values};
+    if (values.top != null || values.height != null) {
+      const style = scene.captionStyle;
+      scene.y = ((style.top ?? 1630)+(style.height ?? 115)/2)/19.2;
+    }
+    if (values.size != null) scene.fontSize = values.size/4;
+    if (values.align) scene.align = values.align;
+    if (values.color) scene.textColor = values.color;
+    if (values.x != null) scene.x = values.x/10.8;
+  }
+
+  function applyMotionModule(scene, values) {
+    const beat = values.beats?.[motionBeat.value] || Object.values(values.beats || {})[0];
+    if (!beat) return;
+    scene.camera = {...clone(beat),provenance:values.provenance || 'Custom preset'};
+  }
+
+  async function previewPreset() {
+    const preset = chosenPreset(), modules = checkedModules();
+    if (!preset || !modules.length) { presetStatus.textContent = 'Choose a preset and at least one module.'; return; }
+    const scene = clone(sceneAt());
+    if (modules.includes('caption')) applyCaptionModule(scene,preset.modules.caption);
+    if (scene.captionStyle?.font === 'dejavu') {
+      try { await studioCompositor.loadFont(); }
+      catch { presetStatus.textContent = 'Cannot preview: DejaVu Sans is unavailable.'; return; }
+    }
+    if (presetAnimation) cancelAnimationFrame(presetAnimation);
+    presetMonitor.style.backgroundColor = scene.bg;
+    presetMedia.replaceChildren();
+    presetMedia.style.backgroundImage = 'none';
+    if (modules.includes('motion')) applyMotionModule(scene,preset.modules.motion);
+    if (scene.mediaType === 'image' && scene.media) {
+      presetMedia.style.backgroundImage = 'url('+JSON.stringify(scene.media)+')';
+    } else if (scene.mediaType === 'video' && scene.media) {
+      const video = document.createElement('video');
+      video.muted = video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = scene.media;
+      video.style.cssText = 'width:100%;height:100%;object-fit:cover';
+      presetMedia.append(video);
+      video.onloadedmetadata = () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = (scene.sourceStart || 0)%video.duration;
+      };
+    }
+    presetMedia.style.transformOrigin = (scene.camera?.anchor?.[0] ?? .5)*100+'% '+(scene.camera?.anchor?.[1] ?? .5)*100+'%';
+    presetMonitor.hidden = false;
+    const begin = window.performance.now();
+    const previewDuration = Math.min(scene.duration,3);
+    const draw = now => {
+      const local = Math.min(Math.max(0,scene.duration-1/30),(now-begin)/1000);
+      presetMedia.style.transform = 'scale('+motionScale43(scene,local)+')';
+      studioCompositor.paint(presetPreview,scene,scene.text || 'Caption preview',Math.floor(local*30));
+      if ((now-begin)/1000<previewDuration && presetDialog.open) presetAnimation = requestAnimationFrame(draw);
+    };
+    draw(begin);
+    previewedPreset = previewKey();
+    const effects = modules.includes('motion') ? ' Motion uses the '+motionBeat.value+' beat. '+(preset.modules.motion.provenance || '') : '';
+    presetStatus.textContent = 'Previewed '+modules.join(', ')+'. Existing media and wording will be kept.'+effects;
+  }
+
+  presetDialog.append(button('Preview preset',previewPreset), button('Apply preset', async () => {
+    const preset = chosenPreset(), modules = checkedModules();
+    if (!preset || !modules.length || previewedPreset !== previewKey()) {
+      presetStatus.textContent = 'Preview this selection before applying.';
+      return;
+    }
+    checkpoint();
+    const target = presetScope.value === 'all' ? scenes : [sceneAt()];
+    for (const scene of target) {
+      if (modules.includes('caption')) applyCaptionModule(scene,preset.modules.caption);
+      if (modules.includes('motion')) applyMotionModule(scene,preset.modules.motion);
+    }
+    if (modules.includes('caption') && presetScope.value === 'all') {
+      renditionSettings.captionStyle = {...renditionSettings.captionStyle,...preset.modules.caption};
+    }
+    for (const name of ['audio','ending','export']) {
+      if (modules.includes(name)) renditionSettings[name+'Preset'] = clone(preset.modules[name]);
+    }
+    if (modules.includes('export')) renditionSettings.format = preset.modules.export.profile === 'review' ? 'review' : 'server';
+    render();
+    const saved = await save();
+    presetStatus.textContent = (saved ? 'Applied and saved. ' : 'Applied in memory. ')+
+      'Undo restores the entire operation. Audio targets and ending duration are reference settings.';
+  }), button('Save current settings as preset', async () => {
+    try {
+      const scene = sceneAt();
+      const caption = {...scene.captionStyle,size:scene.fontSize*4,align:scene.align,color:scene.textColor || '#FFFFFF',x:scene.x*10.8};
+      caption.top = Math.max(0,Math.min(1920,scene.y*19.2-(caption.height ?? 115)/2));
+      const modules = {caption};
+      if (scene.camera || scene.motion43 || scene.zoom !== 100) {
+        const zoom = scene.camera?.zoom || [motionScale43(scene,0),motionScale43(scene,scene.duration)];
+        modules.motion = {beats:{opening:{zoom,anchor:scene.camera?.anchor || [.5,.5]}},
+          provenance:scene.camera?.provenance || 'Settings from the current scene'};
+      }
+      for (const name of ['audio','ending','export']) if (renditionSettings[name+'Preset']) modules[name] = renditionSettings[name+'Preset'];
+      const item = studioPresets.validate({schema:1,name:presetName.value,modules});
+      const id = crypto.randomUUID();
+      customPresets()[id] = item;
+      renderPresetChoices(id);
+      presetStatus.textContent = await save() ? 'Custom preset saved.' : 'Custom preset is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }), button('Duplicate preset', async () => {
+    const item = chosenPreset();
+    if (!item) { presetStatus.textContent = 'Choose a preset to duplicate.'; return; }
+    const id = crypto.randomUUID();
+    customPresets()[id] = studioPresets.validate({...item,name:(item.name+' copy').slice(0,100)});
+    renderPresetChoices(id);
+    presetStatus.textContent = await save() ? 'Editable copy saved.' : 'Editable copy is in memory only.';
+  }), button('Rename custom preset', async () => {
+    const item = chosenPreset();
+    if (!item || item.approved) { presetStatus.textContent = 'Choose an editable copy to rename.'; return; }
+    try {
+      customPresets()[presetChoice.value] = studioPresets.validate({...item,name:presetName.value});
+      renderPresetChoices();
+      presetStatus.textContent = await save() ? 'Preset renamed.' : 'Rename is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }), button('Restore approved selection', () => {
+    const baseline = approvedPresets.find(item => item.revision.startsWith('V26'));
+    if (!baseline) { presetStatus.textContent = 'The approved V26 catalog is unavailable.'; return; }
+    renderPresetChoices('approved:'+baseline.revision);
+    for (const control of Object.values(moduleChecks)) control.checked = true;
+    previewPreset();
+  }), button('Export preset JSON', () => {
+    const item = chosenPreset();
+    if (!item) { presetStatus.textContent = 'Choose a preset to export.'; return; }
+    const blob = new Blob([JSON.stringify(studioPresets.validate(item),null,2)],{type:'application/json'});
+    download('moe-preset-v1.json',blob);
+  }));
+  const referencePlayer = document.createElement('audio');
+  referencePlayer.controls = true;
+  referencePlayer.preload = 'none';
+  referencePlayer.hidden = true;
+  referencePlayer.setAttribute('aria-label','Approved V26 reference mix');
+  referencePlayer.onerror = () => { presetStatus.textContent = 'Approved reference mix could not be loaded.'; };
+  presetDialog.addEventListener('close',() => referencePlayer.pause());
+  presetDialog.append(button('Load approved reference mix',() => {
+    referencePlayer.src = endpoint('api/presets/reference-audio/mix');
+    referencePlayer.hidden = false;
+    presetStatus.textContent = 'Tap Play to audition the reference mix. It will not be inserted.';
+  }), referencePlayer, button('Insert approved sound bed',async () => {
+    const project = working(), target = edition;
+    if (audioFiles.cassette && !confirm('Replace this edition’s music track with the approved sound bed?')) return;
+    try {
+      const response = await timedFetch(endpoint('api/presets/reference-audio/bed'),{},10000);
+      if (!response.ok) throw Error('Approved sound bed is unavailable.');
+      const file = new File([await response.blob()],'MOE original sound bed.wav',{type:'audio/wav'});
+      await validateAudio(file);
+      if (working() !== project || target !== edition) return;
+      checkpoint();
+      const volume = audioFiles.cassette ? audioTracks.cassette.volume : .35; // Starting audition level, independent of V26.
+      loadTrack('cassette',{file,start:t,volume,muted:false});
+      libraryRecords.push({id:crypto.randomUUID(),name:file.name,category:'Music',file});
+      await save();
+      presetStatus.textContent = 'Sound bed inserted. Adjust the audition level against your narration.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }));
+  presetDialog.append(button('Insert approved spoken signature',async () => {
+    await refreshPresetCatalog();
+    if (!approvedSignatureAvailable) { presetStatus.textContent = 'The approved signature recording is unavailable.'; return; }
+    const project = working(), target = edition;
+    try {
+      const response = await timedFetch(endpoint('api/presets/signature'),{},10000);
+      if (!response.ok) throw Error('Approved signature could not be loaded.');
+      const file = new File([await response.blob()],'MOE spoken signature.wav',{type:'audio/wav'});
+      await validateAudio(file);
+      if (project !== working() || target !== edition) throw Error('The edition changed. Open the target edition and try again.');
+      checkpoint();
+      loadTrack('signature',{file,start:t,volume:1,muted:false});
+      libraryRecords.push({id:crypto.randomUUID(),name:file.name,category:'Spoken signature',file});
+      await save();
+      presetStatus.textContent = 'Approved spoken signature inserted at the playhead.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  }));
+  presetChoice.onchange = () => renderPresetChoices();
+  presetFile.onchange = async () => {
+    const file = presetFile.files[0];
+    presetFile.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 65536) throw Error('Preset JSON exceeds 64 KiB.');
+      const item = studioPresets.validate(JSON.parse(await file.text()));
+      const id = crypto.randomUUID();
+      customPresets()[id] = item;
+      renderPresetChoices(id);
+      presetStatus.textContent = await save() ? 'Custom preset imported.' : 'Custom preset is in memory only.';
+    } catch (error) { presetStatus.textContent = error.message; }
+  };
+  const workflow = dialog('Production workflow');
+  const launchTool = action => () => { workflow.close(); action(); };
+  workflow.append(
+    button('1. Import scenes',launchTool(() => directPanel(sheetEntries[0][0]))),
+    button('2. Add narration',launchTool(openVS)),
+    button('3. Select preset',launchTool(() => {
+      renderPresetChoices(); presetDialog.showModal(); refreshPresetCatalog();
+    })),
+    button('4. Synchronize captions',launchTool(() => {
+      autoPanel.open = true;
+      directPanel(autoPanel);
+    })),
+    button('5. Adjust audio',launchTool(() => showMixer('narration'))),
+    button('6. Review playback',launchTool(() => { goToTime(0); $('play').click(); })),
+    button('7. Export',launchTool(() => $('export').click())),
+  );
+  menu39.append(button('Production workflow',() => workflow.showModal()));
+  menu39.append(button('Preset library', () => {
+    if (!ready) return;
+    renderPresetChoices();
+    presetDialog.showModal();
+    refreshPresetCatalog();
+  }));
+
   const reviewStatus = document.createElement('p');
   reviewStatus.setAttribute('role','status');
   hook.append(button('Check narration onset and ending', async () => {
@@ -1530,10 +2060,10 @@
       const current = await storage();
       diskVersion = current?.version || 0;
       try {
-        recovered = await restoreDevice(current || await storage(undefined,'library'));
+        recovered = await restoreDevice(current || await storage(undefined,'rc2-current') || await storage(undefined,'library'));
       } catch {
         preservePrior = Boolean(current);
-        recovered = await restoreDevice(await storage(undefined,'rc2-previous'));
+        recovered = await restoreDevice(await storage(undefined,'v050-previous'));
         if (recovered) report.textContent = 'The previous readable device save was recovered.';
       }
     } catch { recoveryStatus.textContent = 'Device storage unavailable.'; }
@@ -1550,11 +2080,14 @@
         library:old?.library || mediaLibrary.slice(), assets:[], voices:[], editions:{master:initial}}}};
     }
     loadEdition(working(), working().current);
+    studioCompositor.loadFont().then(() => paintCaption(true)).catch(() => {
+      report.textContent = 'DejaVu Sans is unavailable. Styled captions require the bundled font.';
+    });
     ready = true;
     await save();
     refreshMetricool();
-    buildMark.textContent = '0.46 RC3';
-    document.querySelector('.logo').title = 'MOE Studio 0.46 release candidate';
+    buildMark.textContent = '0.50';
+    document.querySelector('.logo').title = 'MOE Studio 0.50 development';
   };
   boot().catch(error => { recoveryStatus.textContent = 'Project recovery failed: '+error.message; });
 })();
