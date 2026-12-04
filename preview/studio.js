@@ -231,17 +231,19 @@
   let restoringHistory = false;
   const working = () => workspace.projects[active];
 
-  function snapshot() {
+  let timingDraft;
+  const timingState = () => ({words:clone(autoWords),mode:autoMode,origin:autoOrigin,offset:autoOffset});
+  function snapshot(includePreview = false) {
     const audio = {};
     for (const key of tracks) {
       const player = audioTracks[key];
       if (audioFiles[key]) audio[key] = {
-        file: audioFiles[key], volume: player.volume, muted: player.muted, start: player.moeStart || 0,
+        file: audioFiles[key], volume: player.volume, muted: player.muted, start: player.moeStart || 0, in:player.moeIn || 0, out:player.moeOut,
       };
     }
     return {
       scenes: clone(scenes), audio,
-      captions: {words: clone(autoWords), mode: autoMode, origin: autoOrigin, offset: autoOffset},
+      captions: clone(!includePreview && timingDraft ? timingDraft.original : timingState()),
       settings: clone(renditionSettings),
     };
   }
@@ -354,11 +356,14 @@
     const canvas = audioWave[key];
     canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     player.moeStart = record?.start || 0;
+    player.moeIn = record?.in || 0;
+    player.moeOut = record?.out;
     player.volume = record?.volume ?? 1;
     player.muted = Boolean(record?.muted);
     $(key+'Mute').textContent = player.muted ? 'Unmute' : 'Mute';
     $(key+'Status').textContent = record?.file.name ?? 'No audio';
     if (key === 'narration') {
+      timingDraft = null;
       autoWords = [];
       autoMode = 'off';
       autoPeaks = [];
@@ -482,7 +487,7 @@
       try {
         await validateAudio(file);
         if (working() !== original || originalEdition !== edition) throw Error('The active edition changed. Import again in the target edition.');
-        loadTrack(key, {...snapshot().audio[key], file});
+        loadTrack(key, {...snapshot().audio[key], file, in:0, out:undefined});
         libraryRecords.push({id:crypto.randomUUID(), name:file.name, category:trackLabels[key], file});
         const saved = await save();
         timelineStatus.textContent = saved ? trackLabels[key]+' imported: '+file.name : trackLabels[key]+' loaded. Export a backup to keep it.';
@@ -986,6 +991,27 @@
     refreshUnified();
     queueSave();
   };
+  const trimIn = field(mixer,'Source in (seconds)',input('number'));
+  const trimOut = field(mixer,'Source out (seconds, blank uses end)',input('number'));
+  trimIn.step = trimOut.step = '.01';
+  trimIn.min = trimOut.min = '0';
+  function setAudioTrim() {
+    const player = audioTracks[mixKey];
+    const start = Number(trimIn.value)||0;
+    const end = trimOut.value === '' ? undefined : Number(trimOut.value);
+    if (start < 0 || start >= player.duration || (end != null && (end <= start || end > player.duration))) {
+      mixerStatus.textContent = 'Source trim must be within the file and end after its start.';
+      return;
+    }
+    checkpoint();
+    player.moeIn = start;
+    player.moeOut = end;
+    mixerStatus.textContent = 'Source trim applied.';
+    syncAudio(true);
+    refreshUnified();
+    queueSave();
+  }
+  trimIn.onchange = trimOut.onchange = setAudioTrim;
   const previousMixer = showMixer;
   showMixer = key => {
     previousMixer(key);
@@ -993,6 +1019,9 @@
     mixerStatus.textContent = '';
     $('mixRemove').disabled = !audioFiles[key];
     startControl.value = audioTracks[key].moeStart || 0;
+    trimIn.value = audioTracks[key].moeIn || 0;
+    trimOut.value = audioTracks[key].moeOut ?? '';
+    trimIn.disabled = trimOut.disabled = !audioFiles[key];
     startControl.disabled = !audioFiles[key];
   };
   const layerLane = document.createElement('div');
@@ -1027,7 +1056,7 @@
     for (const [key, parts] of Object.entries(unified)) {
       const audio = audioTracks[key];
       const start = audio.moeStart || 0;
-      const length = Math.max(0, Math.min(total()-start, audio.duration || 0));
+      const length = Math.max(0, Math.min(total()-start, Math.min(audio.duration || 0,audio.moeOut ?? Infinity)-(audio.moeIn||0)));
       parts.clip.style.left = timeX(start)+'px';
       parts.clip.style.width = Math.max(0,timeX(start+length)-timeX(start))+'px';
     }
@@ -1185,9 +1214,15 @@
       for (const [key, record] of Object.entries(state.audio)) {
         const asset = 'audio'+audio.length;
         data.append(asset, record.file);
-        audio.push({asset, volume:record.volume, mute:record.muted, start:record.start, track:key});
+        audio.push({asset, volume:record.volume, mute:record.muted, start:record.start, in:record.in, out:record.out, track:key});
       }
-      state.captions.offset += state.audio.narration?.start || 0;
+      const narration = state.audio.narration;
+      if (narration) {
+        state.captions.words = state.captions.words.map(word => ({
+          ...word,start:Math.max(word.start,narration.in || 0),end:Math.min(word.end,narration.out ?? Infinity),
+        })).filter(word => word.end > word.start);
+        state.captions.offset += (narration.start || 0)-(narration.in || 0);
+      }
       const captionRasters = await studioCompositor.exportCaptions(state,data);
       data.append('manifest', JSON.stringify({scenes:state.scenes, audio, captions:state.captions, captionRasters}));
       const response = await mediaRequest('export', data);
@@ -1332,7 +1367,7 @@
   const library = dialog('Production asset library');
   const category = field(library,'Category',select({
     'Original footage':'Original footage','Character reference':'Character reference',
-    'MOE Girl reference':'MOE Girl reference','Narration':'Narration','Music':'Music','Sound effects':'Sound effects',
+    'MOE Girl reference':'MOE Girl reference','Narration':'Narration','Music':'Music','Sound effects':'Sound effects','Spoken signature':'Spoken signature',
     'Logo':'MOE logo','Cover':'Cover','Evidence':'Supporting evidence','Template':'Production template',
   }));
   const assetInput = field(library,'Import a file',input('file'));
@@ -1603,6 +1638,51 @@
     compliance.showModal();
   }));
 
+  function restoreTiming(state) {
+    autoWords = clone(state.words);
+    autoMode = state.mode;
+    autoOrigin = state.origin;
+    autoOffset = state.offset;
+    $('autoMode').value = autoMode;
+    $('autoOffset').value = autoOffset;
+    paintAuto();
+    updateClock();
+  }
+  function startTimingDraft() {
+    timingDraft ||= {original:timingState()};
+  }
+  for (const control of [$('autoEstimate'),$('autoFile')]) {
+    const event = control.type === 'file' ? 'onchange' : 'onclick';
+    const action = control[event];
+    control[event] = async function (inputEvent) {
+      startTimingDraft();
+      await action.call(this,inputEvent);
+      if (timingDraft) $('autoStatus').textContent += ' · Preview draft. Commit to save or discard to restore.';
+    };
+  }
+  autoPanel.append(button('Preview caption timing',() => {
+    if (!autoWords.length) { $('autoStatus').textContent = 'Import or estimate timing first.'; return; }
+    if (autoMode === 'off') {
+      autoMode = 'word';
+      $('autoMode').value = autoMode;
+    }
+    goToTime(Math.max(0,autoWords[0].start + autoOffset + (audioTracks.narration.moeStart||0)-(audioTracks.narration.moeIn||0)));
+    closeSheet();
+    if (!playing) $('play').click();
+  }), button('Commit caption timing',async () => {
+    if (!timingDraft) return;
+    checkpoint();
+    timingDraft = null;
+    await save();
+    $('autoStatus').textContent = 'Caption timing saved. Undo restores previous timing.';
+  }), button('Discard caption timing draft',() => {
+    if (!timingDraft) return;
+    const original = timingDraft.original;
+    timingDraft = null;
+    restoreTiming(original);
+    $('autoStatus').textContent = 'Previous caption timing restored.';
+  }));
+
   const presetDialog = dialog('Preset library');
   const presetChoice = field(presetDialog,'Preset',select({}));
   const presetName = field(presetDialog,'Custom preset name',input('text'));
@@ -1755,6 +1835,23 @@
     if (!item) { presetStatus.textContent = 'Choose a preset to export.'; return; }
     const blob = new Blob([JSON.stringify(studioPresets.validate(item),null,2)],{type:'application/json'});
     download('moe-preset-v1.json',blob);
+  }));
+  presetDialog.append(button('Insert approved spoken signature',async () => {
+    await refreshPresetCatalog();
+    if (!approvedSignatureAvailable) { presetStatus.textContent = 'The approved signature recording is unavailable.'; return; }
+    const project = working(), target = edition;
+    try {
+      const response = await timedFetch(endpoint('api/presets/signature'),{},10000);
+      if (!response.ok) throw Error('Approved signature could not be loaded.');
+      const file = new File([await response.blob()],'MOE spoken signature.wav',{type:'audio/wav'});
+      await validateAudio(file);
+      if (project !== working() || target !== edition) throw Error('The edition changed. Open the target edition and try again.');
+      checkpoint();
+      loadTrack('signature',{file,start:t,volume:1,muted:false});
+      libraryRecords.push({id:crypto.randomUUID(),name:file.name,category:'Spoken signature',file});
+      await save();
+      presetStatus.textContent = 'Approved spoken signature inserted at the playhead.';
+    } catch (error) { presetStatus.textContent = error.message; }
   }));
   presetChoice.onchange = () => renderPresetChoices();
   presetFile.onchange = async () => {

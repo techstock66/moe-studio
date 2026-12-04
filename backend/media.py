@@ -47,8 +47,10 @@ def inspect(path):
     audio = next((s for s in metadata["streams"] if s["codec_type"] == "audio"), {})
     log = ffmpeg("-xerror", *LOCAL_INPUT, "-i", path, "-map", "0:v:0?", "-map", "0:a:0?",
                  * (["-vf", "blackdetect=d=0.25,cropdetect,freezedetect=n=-55dB:d=0.75"] if video else []),
-                 * (["-af", "volumedetect"] if audio else []), "-f", "null", "-", level="info")
+                 * (["-af", "volumedetect,ebur128=peak=true"] if audio else []), "-f", "null", "-", level="info")
     peaks = re.findall(r"max_volume: ([-\d.]+) dB", log)
+    loudness = re.findall(r"I:\s+([-\d.]+) LUFS", log)
+    true_peaks = re.findall(r"Peak:\s+([-\d.]+) dBFS", log)
     crop = re.findall(r"crop=(\d+:\d+:\d+:\d+)", log)
     return {
         "width": video.get("width"), "height": video.get("height"),
@@ -57,6 +59,8 @@ def inspect(path):
         "duration": float(metadata["format"]["duration"]) if "duration" in metadata["format"] else None,
         "videoStart": video.get("start_time"), "audioStart": audio.get("start_time"),
         "peakDbfs": float(peaks[-1]) if peaks else None,
+        "integratedLufs": float(loudness[-1]) if loudness else None,
+        "truePeakDbtp": float(true_peaks[-1]) if true_peaks else None,
         "blackIntervals": re.findall(r"black_start:(\S+) black_end:(\S+)", log),
         "detectedCrop": crop[-1] if crop else None, "decoded": True,
         "freezeStarts": re.findall(r"freeze_start: (\S+)", log)[:50],
@@ -255,9 +259,14 @@ def render(directory, project, assets):
         media = assets[track["asset"]]
         volume = number(track.get("volume", 1), 0, 1)
         delay = round(number(track.get("start", 0), 0, 180) * 1000)
+        source_in = number(track.get("in",0),0,36000)
+        source_out = track.get("out")
+        trim = f"atrim=start={source_in}"
+        if source_out is not None:
+            trim += f":end={number(source_out,source_in+.001,36000)}"
         index = next_input + len(mix)
         parameters.extend([*LOCAL_INPUT, "-i", media])
-        filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume},adelay={delay}:all=1[a{index}]")
+        filters.append(f"[{index}:a]{trim},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume},adelay={delay}:all=1[a{index}]")
         mix.append(f"[a{index}]")
     if mix:
         filters.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0,alimiter=limit=0.794:level=0:latency=1,apad[audio]")
